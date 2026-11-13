@@ -24,6 +24,7 @@ Player-facing changes to Halo Battles. Each release is its own section, newest f
 - Battles can be won on the ground. The attacker wins by holding every Landing Zone for 30 seconds, and when the time runs out the side holding more Landing Zones wins; a tie goes to the defender. Before, the defender always won when time ran out. The Battle window shows the score beside the Landing Zones, and a countdown while the attacker holds them all.
 - The Battle AI sends one squad to take a build pad, instead of several walking to the same one.
 - A defending Battle AI that is behind on Landing Zones no longer sits by a Command Post nobody is attacking: it goes out to take zones back. It also notices when vehicles shell its Command Post from long range, and comes back to defend it.
+- An attacking Battle AI keeps its vehicles with its infantry while it takes the Landing Zones, and looks for the Command Post only once the shield is down. Squads shot at by something they're weak against, such as Marines by a Spectre, fall back to a friend in their group that can fight it.
 - Squads you command fight back: one with nothing left to do goes after an enemy it can see and hurt, then returns to where you put it. Hold and Stop keep it where it is.
 - Armies travel faster: every Lane takes 40% less time, and a hop between two of your (or your Teammates') Planets takes half that again. Routes prefer your own territory when it's faster, and arrival times show it.
 

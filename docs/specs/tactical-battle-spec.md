@@ -309,6 +309,8 @@ The AI Controller has a Commander and a planner per Squad ([ADR 0005](../adr/000
   - `follow` (base Infantry) keeps 3 cells further from the goal than the nearest leader while the leaders get nearer, and comes on once they reach the goal or have got no nearer for 2 s (fighting, or stuck);
   - `hunt` (base Aircraft) fires on its own target, an enemy in contact that it fights at a better tier than any of the force's other members, if there is one. Otherwise it uses the force's target.
 - **Not breaking off:** a member doesn't leave its plan to fight the target. Every way of doing so that was tried (anything in Sight, anything nearly in range, only shooters) won Starting Kit attackers 72–84% of Battles: they took firing positions with high ground and cover that guards, tied to their points, couldn't answer. With guards answering shooters off the leash, letting only the leaders break off still won big Battles 77–82%.
+- **Falling behind (#115):** a member at Disadvantage against the force's target, while that target is an enemy squad firing on the force, moves to the nearest member that isn't (Marines shot by a Spectre go to their Warthog) and holds within 3 cells of it, until the shooter is dead or quiet for 3 s. With no such member it goes on with the plan. The members that can fight the shooter still only aim: having them close with it as well won Starting Kit attackers 59–77%.
+- **Measured (#115)** with falling behind, and the attacker scouting only once the shield is down and only once: Starting Kit attackers win 59% / 59%, and with three Stacks a side, 62% / 68%, up from 47% / 57% and 36% / 43%. Above the 40–55% target: the attacker keeps its vehicles with its infantry now, and the defence hasn't been retuned to match.
 - **Measured** with roles and guards answering: Starting Kit attackers win 51% / 51%, and with three Stacks a side, 52% / 55%.
 - A member under fire still answers as it would alone (see **Under fire** above). Scouts, skirmishers and guards on their points aren't in Task Forces.
 - **Measured:** with gathering but no threatened-point value, Starting Kit attackers won 71% / 73%; without gathering, 60% / 57%. Retakes that gathered while the hold timer ran cost the defender about 10 points.
@@ -803,13 +805,13 @@ From watching v4 Battles (#124): the attacker went straight for the Command Post
 - **The hidden Command Post:**
   - Hidden like a building: the attacker sees it only once it's in Sight, then as a last-seen marker, with its health only while in view. The defender always sees its own.
   - **Placed in the defence layout:** dragged to any building site, swapping with a building there, never onto a Landing Zone or pad. Left alone, it stays where generation puts it. Bots and neutral garrisons put theirs on a random building site on their side, from the Battle's seed.
-  - **The attacker scouts for it:** one or two fast squads roam the defender's side, avoiding fights, until the Command Post has been seen, then rejoin the main force, which works on the Landing Zones meanwhile.
+  - **The attacker scouts for it:** once the shield is down, one or two fast squads roam the defender's side, avoiding fights, until the Command Post has been seen, then rejoin the main force, which works on the Landing Zones meanwhile. While the shield is up nobody scouts (#115): the fastest squads are the vehicles, and with them away the infantry met the defence's vehicles alone. A scout driven back isn't sent again: holding every Landing Zone wins without the Command Post.
   - The Lab can show it or hide it, so both can be measured; if hiding proves worse, it becomes a Ruleset setting.
 - **The time cap** rose from 3 to 4 min: with the Command Post hidden, up to 30% of Battles ran out the clock.
 - **Built as:**
   - The defender converges once at least 3 enemy members, and at least half of all it has seen lately, threaten one point it holds.
   - The defender values holding a Landing Zone at 3 (it was 1); at 1 and 2 its guards rarely held one long enough to matter.
-  - The attacker sends one scout, or two, while the Command Post is unfound, even when that's its only squad: a lone squad that never looked waited out the cap.
+  - The attacker sends one scout, or two, once the shield is down and while the Command Post is unfound, even when that's its only squad: a lone squad that never looked waited out the cap.
   - A shielded Command Post is no target a squad picks for itself; an order on it still fires, and its hits land as blocked (no damage), which the client draws as a pale blue ripple.
   - A Bot's or a neutral garrison's Command Post goes on site (Battle seed mod sites).
   - The Lab's "Command Post visible to the attacker" switch shows it all Battle.

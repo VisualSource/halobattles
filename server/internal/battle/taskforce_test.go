@@ -260,6 +260,35 @@ func TestATaskForceTurnsOnWhateverShootsOneOfItsSquads(t *testing.T) {
 	}
 }
 
+// Marines shot by a Spectre, which they fight at a disadvantage, fall back
+// to the Warthog in their Task Force; the Warthog doesn't (#115).
+func TestASquadShotByWhatItFightsBadlyFallsBackToAFriendThatDoesnt(t *testing.T) {
+	s := aiSim(t, Force{Formations: [][]Slot{{{"base:marine", 4, 0}, {"base:warthog", 2, 1}}}},
+		Force{Formations: [][]Slot{{{"base:spectre", 2, 0}}}})
+	m, hog, spectre := unitsOf(t, s, "base:marine"), unitsOf(t, s, "base:warthog"), unitsOf(t, s, "base:spectre")
+	freeAt(t, s, m, s.Points[0].Cell, 0)
+	freeAt(t, s, hog, m.Cell, 8)
+	freeAt(t, s, spectre, m.Cell, 6)
+	s.see()
+	ai, v := NewAI(WeightsOf(nil)), View{s, Attacker}
+	ai.form(v, []goal{{kind: capture, cell: s.Points[1].Cell}}, [][]*Squad{{m, hog}})
+	tf := ai.forceOf[m.ID]
+	tf.going = true
+	for _, sq := range tf.members {
+		ai.plans[sq.ID] = &plan{goal: tf.goal}
+	}
+	s.Tick = 11 // between the Commander's passes
+	m.hitBy, m.hitAt = spectre.ID, s.Tick-1
+	ai.pickTarget(v, tf, v.Enemies())
+	got := moves(ai.Orders(v))
+	if o, ok := got[m.ID]; !ok || o.Cell != hog.Cell {
+		t.Errorf("the Marines' move %+v; want them falling back to the Warthog at %v", o, hog.Cell)
+	}
+	if o, ok := got[hog.ID]; ok && o.Cell == m.Cell {
+		t.Errorf("the Warthog's move %+v; want it on with the plan, not falling back", o)
+	}
+}
+
 func TestATaskForcesAircraftHuntWhatTheRestFightBadly(t *testing.T) {
 	s := aiSim(t, Force{Formations: [][]Slot{{{"base:marine", 5, 0}, {"base:hornet", 1, 1}}}},
 		Force{Formations: [][]Slot{{{"base:grunt", 1, 0}, {"base:ghost", 1, 1}}}})

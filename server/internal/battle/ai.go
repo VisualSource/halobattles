@@ -374,6 +374,10 @@ func (ai *AI) Orders(v View) []Order {
 			out = append(out, o...)
 			continue
 		}
+		if o, ok := ai.fallBehind(v, sq, p, tf); ok {
+			out = append(out, o...)
+			continue
+		}
 		if e := ai.foe(v, sq, p, enemies); e != nil {
 			if s.tier(sq, e) == None {
 				out = append(out, ai.evade(v, sq, p, e)...)
@@ -904,6 +908,52 @@ func (ai *AI) shooter(v View, sq *Squad) *Squad {
 	return nil
 }
 
+// fallBehind has a Task Force member at a disadvantage against the enemy squad
+// firing on its force, the force's target, fall back to the nearest member
+// that isn't, rather than walk on under its fire: Marines shot by a Spectre
+// go to their Warthog (seed 1, #115). With none to fall back to it goes on
+// with the plan. It reports whether sq is falling back.
+// The members that can fight the shooter only aim at it: breaking off to
+// close with it too won attackers 59–77% of Starting Kit Battles.
+func (ai *AI) fallBehind(v View, sq *Squad, p *plan, tf *taskForce) ([]Order, bool) {
+	s := v.sim
+	if tf == nil || ai.weights.Limits.NoTactics {
+		return nil, false
+	}
+	e := s.squad(tf.target)
+	if e == nil || !e.alive() || e.Building || !s.visible[v.Side][e.ID] || !tf.shotBy(v, e) {
+		return nil, false
+	}
+	fights := func(o *Squad) bool {
+		t := s.tier(o, e)
+		return o.alive() && t != None && t != Disadvantage
+	}
+	if fights(sq) {
+		return nil, false
+	}
+	var near *Squad
+	for _, o := range tf.members {
+		if fights(o) && (near == nil || dist2(sq.Cell, o.Cell) < dist2(sq.Cell, near.Cell)) {
+			near = o
+		}
+	}
+	if near == nil {
+		return nil, false
+	}
+	p.engaged = e.ID // its plan starts afresh once the shooter's dead or gone
+	switch {
+	case dist(sq.Cell, near.Cell) <= nearRadius:
+		if len(sq.path) > 0 {
+			return []Order{{Kind: Hold, Squad: sq.ID}}, true
+		}
+		return nil, true
+	case len(sq.path) > 0 && (v.Tick()+sq.ID)%s.TPS() != 0:
+		return nil, true // on its way: the friend moves, so it's sent again once a second
+	}
+	p.moveTo = near.Cell
+	return []Order{{Kind: Move, Squad: sq.ID, Cell: near.Cell}}, true
+}
+
 // foe is the enemy a squad should break off its plan for. A guard takes on
 // an intruder on its leash, or a shooter it can hurt there, so it never
 // leaves its point far behind. Any other squad takes on an armed building
@@ -1192,7 +1242,11 @@ func (ai *AI) assignRoles(v View, own, enemies []*Squad) map[int]bool {
 	}
 	// The attacker looks for a hidden Command Post (#124): one or two scouts.
 	// Even its only squad: one that never looks never finds it, and waits out the cap.
-	if ai.seeking && len(mobile) > 0 && w.Scout > 0 {
+	// Not while the shield is up: it can't assault yet, and its fastest squads,
+	// its vehicles, were off looking while its infantry met the defence (#115).
+	// And once: a scout driven back went out again every half minute, and
+	// holding the zones wins without the Command Post.
+	if ai.seeking && !s.shielded() && len(ai.rested) == 0 && len(mobile) > 0 && w.Scout > 0 {
 		scouts = min(max(1, int(math.Round(float64(len(mobile))*scoutShare*w.Scout))), attackerScouts, max(1, len(mobile)-1))
 	}
 	if want := scouts - count(scouting); want > 0 {

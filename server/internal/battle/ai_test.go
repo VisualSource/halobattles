@@ -211,7 +211,8 @@ type flipWatch struct {
 func (f *flipWatch) Orders(v View) []Order {
 	out := f.ai.Orders(v)
 	for id, p := range f.ai.plans {
-		if old, ok := f.last[id]; ok && !old.same(p.goal) {
+		// A scout's next waypoint is its round, not a change of mind.
+		if old, ok := f.last[id]; ok && !old.same(p.goal) && !(old.kind == scout && p.goal.kind == scout) {
 			f.flips[id]++
 		}
 		f.last[id] = p.goal

@@ -149,25 +149,32 @@ func TestTheAttackerMassesOnTheAssault(t *testing.T) {
 }
 
 // While the Landing Zones keep the shield up, or the Command Post is unfound,
-// the attacker masses on the zones and sends scouts; never the assault (#124).
+// the attacker masses on the zones, never the assault (#124). It sends scouts
+// for the Command Post only once the shield is down (#115).
 func TestTheAttackerTakesTheLandingZonesFirst(t *testing.T) {
 	s := aiSim(t, Force{Formations: marines(8)}, Force{Formations: [][]Slot{{{"base:grunt", 1, 0}}}})
 	ai, v := NewAI(WeightsOf(nil)), View{s, Attacker}
-	ai.command(v, v.Own(), v.Enemies())
-	scouts := 0
-	for _, sq := range v.Own() {
-		switch p := ai.plans[sq.ID]; {
-		case ai.roles[sq.ID] == scouting:
-			scouts++
-		case p == nil || p.goal.kind != capture:
-			t.Errorf("squad %d's goal %v; want every squad not scouting on a Landing Zone", sq.ID, p)
-		}
-	}
-	if scouts < 1 || scouts > attackerScouts {
-		t.Errorf("%d scouts looking for the Command Post; want 1 to %d", scouts, attackerScouts)
-	}
 	if !s.shielded() {
 		t.Fatal("the shield is down at the start; want it up until the attacker holds half the zones")
+	}
+	count := func() (scouts int) {
+		ai.command(v, v.Own(), v.Enemies())
+		for _, sq := range v.Own() {
+			switch p := ai.plans[sq.ID]; {
+			case ai.roles[sq.ID] == scouting:
+				scouts++
+			case p == nil || p.goal.kind != capture:
+				t.Errorf("squad %d's goal %v; want every squad not scouting on a Landing Zone", sq.ID, p)
+			}
+		}
+		return scouts
+	}
+	if n := count(); n != 0 {
+		t.Errorf("%d scouts with the shield up; want every squad with the attack", n)
+	}
+	s.Points[0].Owner, s.Points[1].Owner = Attacker, Attacker // half of three: the shield drops
+	if n := count(); n < 1 || n > attackerScouts {
+		t.Errorf("%d scouts looking for the Command Post with the shield down; want 1 to %d", n, attackerScouts)
 	}
 }
 
