@@ -138,6 +138,7 @@ func (ai *AI) form(v View, goals []goal, on [][]*Squad) {
 				ai.placeStage(v, tf)
 			} else if tf.going && 2*strength < tf.peak {
 				ai.regroup(v, tf, strength)
+				ai.failed[keyOf(g, 0)] = append(ai.failed[keyOf(g, 0)], v.Tick())
 			}
 			forces[k] = tf
 			order = append(order, k)

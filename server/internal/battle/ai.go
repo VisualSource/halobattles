@@ -151,11 +151,12 @@ type AI struct {
 	// seeking: an attacker that hasn't found the standing Command Post yet
 	// (#124), so it sends scouts.
 	seeking  bool
-	pulled   map[int]int    // squads that have pulled back (once each), by id: the tick they rejoin
-	gaveUp   map[[2]int]int // a squad's chase it gave up, by squad and target id: the tick
-	holdTill int            // a defender fallen back to its Command Post: the tick it comes out again
-	inView   map[int]int    // enemies in view, by id: the tick each came into view
-	round    map[int]int    // a skirmisher's place on its patrol
+	pulled   map[int]int        // squads that have pulled back (once each), by id: the tick they rejoin
+	gaveUp   map[[2]int]int     // a squad's chase it gave up, by squad and target id: the tick
+	failed   map[forceKey][]int // the ticks Task Forces on a goal regrouped, by its key with n 0
+	holdTill int                // a defender fallen back to its Command Post: the tick it comes out again
+	inView   map[int]int        // enemies in view, by id: the tick each came into view
+	round    map[int]int        // a skirmisher's place on its patrol
 	// Trace, if set, hears each change in what a squad has been told to do,
 	// for a Match log.
 	Trace    func(Decision)
@@ -204,7 +205,7 @@ func NewAI(w Weights) *AI {
 	return &AI{
 		weights: w, plans: map[int]*plan{}, seen: map[int]Cell{}, sighted: map[int]sighting{},
 		roles: map[int]role{}, rested: map[int]int{}, round: map[int]int{},
-		pulled: map[int]int{}, gaveUp: map[[2]int]int{}, inView: map[int]int{},
+		pulled: map[int]int{}, gaveUp: map[[2]int]int{}, inView: map[int]int{}, failed: map[forceKey][]int{},
 	}
 }
 
@@ -371,10 +372,6 @@ func (ai *AI) Orders(v View) []Order {
 		}
 		out = append(out, ai.aim(v, sq, tf)...)
 		if o, ok := ai.pullback(v, sq); ok {
-			out = append(out, o...)
-			continue
-		}
-		if o, ok := ai.fallBehind(v, sq, p, tf); ok {
 			out = append(out, o...)
 			continue
 		}
@@ -600,6 +597,7 @@ func (ai *AI) command(v View, own, enemies []*Squad) {
 	// Threat counts enemies seen lately, not only those in view now, and
 	// armed buildings seen, out to their reach: a turret outranges infantry.
 	threat := make([]float64, len(goals))
+	foes := make([][]foe, len(goals)) // the same, with their strength, for staffing
 	for i, g := range goals {
 		for _, id := range slices.Sorted(maps.Keys(ai.sighted)) {
 			reach := threatRadius
@@ -608,11 +606,15 @@ func (ai *AI) command(v View, own, enemies []*Squad) {
 			}
 			if sg := ai.sighted[id]; id != g.target && dist(sg.cell, g.cell) <= float64(reach) {
 				threat[i] += float64(sg.members)
+				if e := s.squad(id); e != nil {
+					foes[i] = append(foes[i], foe{e, s.power(e, sg.members)})
+				}
 			}
 		}
 		for _, id := range slices.Sorted(maps.Keys(ai.seen)) {
 			if b := s.squad(id); id != g.target && b != nil && b.alive() && b.Armed && dist(ai.seen[id], g.cell) <= max(threatRadius, b.reach) {
 				threat[i] += buildingThreat
+				foes[i] = append(foes[i], foe{b, buildingThreat})
 			}
 		}
 	}
@@ -638,20 +640,21 @@ func (ai *AI) command(v View, own, enemies []*Squad) {
 			ai.converging = true
 			var keepG []goal
 			var keepV, keepT []float64
+			var keepF [][]foe
 			for i, g := range goals {
 				if g.kind == defend && i != at && (cp == nil || g.cell != cp.Cell) {
 					continue // a quiet point: left for the threatened one
 				}
-				keepG, keepV, keepT = append(keepG, g), append(keepV, values[i]), append(keepT, threat[i])
+				keepG, keepV, keepT, keepF = append(keepG, g), append(keepV, values[i]), append(keepT, threat[i]), append(keepF, foes[i])
 			}
-			goals, values, threat = keepG, keepV, keepT
+			goals, values, threat, foes = keepG, keepV, keepT, keepF
 		}
 	}
 	assigned := make([]float64, len(goals))
 	on := make([][]*Squad, len(goals))
 	need, members := make([]float64, len(goals)), make([]float64, len(goals))
 	for i, g := range goals {
-		need[i] = margin * w.Mass * threat[i]
+		need[i] = (margin + failContrast*float64(ai.failures(v, g))) * w.Mass * strengthOf(foes[i])
 		if g.kind == defend && v.Side == Defender { // an attacker holding a Landing Zone under fire isn't worth more for it
 			// Worth leaving a quiet point for. Against Task Forces, at 2 the
 			// attacker won 59% of Starting Kit Battles; at 3, 51%.
@@ -670,6 +673,27 @@ func (ai *AI) command(v View, own, enemies []*Squad) {
 	busy := map[int]bool{} // setup is for taking pads: jobs wait for the fighting
 	if !s.setup() && !holdOut {
 		busy = ai.assignRoles(v, own, enemies)
+	}
+	// Staffing (#115, after Empire at War's): a Task Force goes only where the
+	// squads free to go could beat what's there, counted by strength and the
+	// counter table, minContrast times over, and more for each time it failed
+	// there lately. Marines don't walk at Spectres without their Warthogs.
+	beaten := make([]bool, len(goals))
+	staffable := false
+	for i, g := range goals {
+		if t := s.squad(g.target); g.kind.forms() && t != nil && t.alive() && t.Armed {
+			foes[i] = append(foes[i], foe{t, s.power(t, len(t.Members))}) // the target fights back too
+			need[i] = (margin + failContrast*float64(ai.failures(v, g))) * w.Mass * strengthOf(foes[i])
+		}
+		if g.kind.forms() {
+			beaten[i] = !ai.couldWin(v, own, busy, g, foes[i])
+			staffable = staffable || !beaten[i]
+		}
+	}
+	if !staffable {
+		// Nothing it could win: it fights anyway. A Battle has no reinforcements
+		// to wait for, and holding back loses at the time cap.
+		clear(beaten)
 	}
 	for _, sq := range own {
 		if until, ok := ai.pulled[sq.ID]; sq.speed == 0 || sq.retreating || busy[sq.ID] || ok && v.Tick() < until {
@@ -694,6 +718,9 @@ func (ai *AI) command(v View, own, enemies []*Squad) {
 			}
 			if g.kind == takePad && assigned[i] > 0 {
 				continue // one squad takes a pad: the rest have better to do
+			}
+			if beaten[i] && (current == nil || !current.goal.same(g)) {
+				continue // more than it could take on; one it's already on it sees through, as EaW keeps a running plan
 			}
 			if at, ok := ai.gaveUp[[2]int{sq.ID, g.target}]; g.kind == kill && ok && v.Tick()-at < chaseSeconds*s.TPS() {
 				continue // no relentless chase
@@ -748,7 +775,7 @@ func (ai *AI) command(v View, own, enemies []*Squad) {
 		}
 		if goals[best].kind.forms() {
 			on[best] = append(on[best], sq)
-			members[best] += float64(len(sq.Members))
+			members[best] += s.against(sq, foes[best])
 		}
 		if p := ai.plans[sq.ID]; p != nil && p.goal.same(goals[best]) {
 			p.goal = goals[best]
@@ -906,52 +933,6 @@ func (ai *AI) shooter(v View, sq *Squad) *Squad {
 		return e
 	}
 	return nil
-}
-
-// fallBehind has a Task Force member at a disadvantage against the enemy squad
-// firing on its force, the force's target, fall back to the nearest member
-// that isn't, rather than walk on under its fire: Marines shot by a Spectre
-// go to their Warthog (seed 1, #115). With none to fall back to it goes on
-// with the plan. It reports whether sq is falling back.
-// The members that can fight the shooter only aim at it: breaking off to
-// close with it too won attackers 59–77% of Starting Kit Battles.
-func (ai *AI) fallBehind(v View, sq *Squad, p *plan, tf *taskForce) ([]Order, bool) {
-	s := v.sim
-	if tf == nil || ai.weights.Limits.NoTactics {
-		return nil, false
-	}
-	e := s.squad(tf.target)
-	if e == nil || !e.alive() || e.Building || !s.visible[v.Side][e.ID] || !tf.shotBy(v, e) {
-		return nil, false
-	}
-	fights := func(o *Squad) bool {
-		t := s.tier(o, e)
-		return o.alive() && t != None && t != Disadvantage
-	}
-	if fights(sq) {
-		return nil, false
-	}
-	var near *Squad
-	for _, o := range tf.members {
-		if fights(o) && (near == nil || dist2(sq.Cell, o.Cell) < dist2(sq.Cell, near.Cell)) {
-			near = o
-		}
-	}
-	if near == nil {
-		return nil, false
-	}
-	p.engaged = e.ID // its plan starts afresh once the shooter's dead or gone
-	switch {
-	case dist(sq.Cell, near.Cell) <= nearRadius:
-		if len(sq.path) > 0 {
-			return []Order{{Kind: Hold, Squad: sq.ID}}, true
-		}
-		return nil, true
-	case len(sq.path) > 0 && (v.Tick()+sq.ID)%s.TPS() != 0:
-		return nil, true // on its way: the friend moves, so it's sent again once a second
-	}
-	p.moveTo = near.Cell
-	return []Order{{Kind: Move, Squad: sq.ID, Cell: near.Cell}}, true
 }
 
 // foe is the enemy a squad should break off its plan for. A guard takes on
@@ -1821,4 +1802,75 @@ func (ai *AI) noticed(v View, enemies []*Squad) []*Squad {
 		}
 	}
 	return out
+}
+
+const (
+	// minContrast is how many times the strength at a Task Force's goal the
+	// squads free to go must be able to bring for it to go there at all;
+	// margin is what it gathers for. failContrast is added to both for each
+	// time a force on that goal had to regroup in the last failSeconds.
+	// Empire at War's land AI defaults: 1.1, 1.5 and 0.1.
+	minContrast  = 1.1
+	failContrast = 0.1
+	failSeconds  = 60
+)
+
+// foe is an enemy threatening a goal, and its strength.
+type foe struct {
+	sq    *Squad
+	power float64
+}
+
+func strengthOf(foes []foe) float64 {
+	n := 0.0
+	for _, f := range foes {
+		n += f.power
+	}
+	return n
+}
+
+// power is a squad's strength with members left: its unit's Command Points
+// each, so a vehicle counts for more than a soldier; 1 each with none.
+func (s *Sim) power(sq *Squad, members int) float64 {
+	if u, ok := s.content.Units[sq.Unit]; ok && u.CommandPoints > 0 {
+		return float64(members * u.CommandPoints)
+	}
+	return float64(members)
+}
+
+// against is a squad's strength against foes: its power, times its tier
+// against each (tierFit, a Normal 1), averaged by their strength.
+func (s *Sim) against(sq *Squad, foes []foe) float64 {
+	p := s.power(sq, len(sq.Members))
+	total := strengthOf(foes)
+	if total == 0 {
+		return p
+	}
+	fit := 0.0
+	for _, f := range foes {
+		fit += tierFit[s.tier(sq, f.sq)] * f.power
+	}
+	return p * fit / total
+}
+
+// failures is how many times a Task Force on g regrouped in the last failSeconds.
+func (ai *AI) failures(v View, g goal) int {
+	k := keyOf(g, 0)
+	ticks := slices.DeleteFunc(ai.failed[k], func(t int) bool { return v.Tick()-t > failSeconds*v.sim.TPS() })
+	ai.failed[k] = ticks
+	return len(ticks)
+}
+
+// couldWin is whether the squads free to go could beat foes at g: their
+// strength against them, by the counter table, at least minContrast times
+// theirs, and failContrast more for each time it failed there lately.
+func (ai *AI) couldWin(v View, own []*Squad, busy map[int]bool, g goal, foes []foe) bool {
+	s := v.sim
+	could := 0.0
+	for _, sq := range own {
+		if sq.speed > 0 && !sq.retreating && !busy[sq.ID] {
+			could += s.against(sq, foes)
+		}
+	}
+	return could >= (minContrast+failContrast*float64(ai.failures(v, g)))*strengthOf(foes)
 }

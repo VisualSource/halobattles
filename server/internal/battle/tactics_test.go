@@ -135,3 +135,33 @@ func TestADefenderBehindOnZonesLeavesAQuietCommandPost(t *testing.T) {
 		t.Errorf("the last squad's plan %+v; want it off after a Landing Zone or pad, not guarding", p)
 	}
 }
+
+// Staffing (#115): a Landing Zone guarded by a Spectre is more than Marines
+// can take on alone, counting the counter table; with a Warthog it isn't. A
+// failure there lately raises the bar.
+func TestATaskForceGoesOnlyWhereItCouldWin(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		attack [][]Slot
+		failed int
+		could  bool
+	}{
+		{"Marines alone", [][]Slot{{{"base:marine", 4, 0}}}, 0, false},
+		{"Marines and a Warthog", [][]Slot{{{"base:marine", 2, 0}, {"base:warthog", 2, 1}}}, 0, true},
+		{"the same, after failing there twice", [][]Slot{{{"base:marine", 2, 0}, {"base:warthog", 2, 1}}}, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := aiSim(t, Force{Formations: tc.attack}, Force{Formations: [][]Slot{{{"base:spectre", 2, 0}}}})
+			ai, v := NewAI(WeightsOf(nil)), View{s, Attacker}
+			g := goal{kind: capture, cell: s.Points[1].Cell}
+			for range tc.failed {
+				ai.failed[keyOf(g, 0)] = append(ai.failed[keyOf(g, 0)], 0)
+			}
+			spectre := unitsOf(t, s, "base:spectre")
+			foes := []foe{{spectre, s.power(spectre, 2)}}
+			if got := ai.couldWin(v, v.Own(), nil, g, foes); got != tc.could {
+				t.Errorf("could win: %v; want %v", got, tc.could)
+			}
+		})
+	}
+}
