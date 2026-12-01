@@ -1,0 +1,486 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
+import { DEPLOY_STATES, squadCost, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type SnapMsg, type UnitType } from '@rts/sim';
+
+// Sim coordinates are (x, y) metres on the ground; three.js uses x right, y up, z = sim y.
+const SIDE_COLOR = [new THREE.Color('#4ea1ff'), new THREE.Color('#ff6a5c')];
+const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16];
+const WALL_H = 8, AIR_H = 12;
+const $ = (id: string) => document.getElementById(id)!;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(devicePixelRatio);
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#0d1014');
+scene.add(new THREE.HemisphereLight('#dfe8ff', '#3a3326', 1.6));
+const sun = new THREE.DirectionalLight('#ffffff', 1.8);
+sun.position.set(-200, 400, -100);
+scene.add(sun);
+const camera = new THREE.PerspectiveCamera(45, 1, 1, 5000);
+const controls = new MapControls(camera, renderer.domElement);
+controls.maxPolarAngle = Math.PI * 0.45;
+controls.minDistance = 20;
+controls.maxDistance = 900;
+
+let init: InitMsg | null = null;
+let prev: SnapMsg | null = null, cur: SnapMsg | null = null, curAt = 0;
+const fogParam = new URLSearchParams(location.search).get('fog');
+let fogSide = fogParam === '0' || fogParam === '1' ? Number(fogParam) : -1; // ?fog=0|1 opens on that side's view
+let world = new THREE.Group(); // everything built from the init message; rebuilt on a new map
+scene.add(world);
+
+// ---------- models: one template per .glb, scaled per unit type to its in-sim size ----------
+const loader = new GLTFLoader();
+const templates = new Map<string, THREE.Object3D>();
+const loading = new Map<string, Promise<void>>();
+function loadModel(name: string): void {
+  if (!name || loading.has(name)) return;
+  loading.set(name, loader.loadAsync(`/models/${name}.glb`).then((g) => { templates.set(name, g.scene); }).catch(() => {}));
+}
+/** A fresh object for a unit type: the model if loaded, else a simple shape. Sized so its longest side ~ 2.5 x radius. */
+function makeBody(t: UnitType): THREE.Object3D {
+  const size = Math.max(t.radius * 2.5, 1.5);
+  const tpl = templates.get(t.model);
+  if (tpl) {
+    const o = tpl.clone(true);
+    const box = new THREE.Box3().setFromObject(o), dim = box.getSize(new THREE.Vector3());
+    o.scale.setScalar(size / Math.max(dim.x, dim.y, dim.z));
+    const wrap = new THREE.Group();
+    o.position.y = -box.min.y * o.scale.y; // stand on the ground
+    wrap.add(o);
+    if (t.role === 'antiVehicle') { // rocket troopers share the marine model: give them a visible launcher
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(size * 0.09, size * 0.09, size * 0.75, 8), new THREE.MeshStandardMaterial({ color: '#d9822b' }));
+      tube.rotation.x = Math.PI / 2;
+      tube.position.set(size * 0.22, size * 0.72, -size * 0.05);
+      wrap.add(tube);
+    }
+    return wrap;
+  }
+  // placeholders for units without a model (artillery, anti-air)
+  const mat = new THREE.MeshStandardMaterial({ color: '#8a8f78', roughness: 0.8 });
+  const g = new THREE.Group();
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(size * 0.6, size * 0.3, size), mat);
+  hull.position.y = size * 0.15;
+  g.add(hull);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(size * 0.06, size * 0.06, size * (t.role === 'artillery' ? 0.9 : 0.5)), mat);
+  barrel.rotation.x = Math.PI / 2.2;
+  barrel.name = 'barrel'; // artillery raises it when deployed (see frame)
+  barrel.position.set(0, size * 0.45, size * 0.25);
+  g.add(barrel);
+  return g;
+}
+
+// ---------- per-map scene ----------
+interface UnitObj { root: THREE.Group; body: THREE.Object3D; ring: THREE.Mesh; type: UnitType; placeholder: boolean; side: number; squad: number }
+const units = new Map<number, UnitObj>();
+const ringGeo = new THREE.RingGeometry(0.8, 1, 24).rotateX(-Math.PI / 2);
+let zoneArcs: THREE.Mesh[] = [], zoneDiscs: THREE.Mesh[] = [];
+let fogTex: THREE.DataTexture | null = null, fogMesh: THREE.Mesh | null = null;
+let shotLines: THREE.LineSegments, projMesh: THREE.InstancedMesh;
+
+function buildMap(m: InitMsg['map']): void {
+  scene.remove(world);
+  world = new THREE.Group();
+  scene.add(world);
+  units.clear();
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(m.width, m.height).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#3b4a32', roughness: 1 }));
+  ground.position.set(m.width / 2, 0, m.height / 2);
+  world.add(ground);
+
+  const blocked = m.blocked.reduce((n, b) => n + b, 0);
+  const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(m.cell, WALL_H, m.cell), new THREE.MeshStandardMaterial({ color: '#6b6e73', roughness: 0.9 }), Math.max(blocked, 1));
+  const mtx = new THREE.Matrix4();
+  let k = 0;
+  m.blocked.forEach((b, i) => { if (b) walls.setMatrixAt(k++, mtx.makeTranslation(((i % m.cols) + 0.5) * m.cell, WALL_H / 2, (Math.floor(i / m.cols) + 0.5) * m.cell)); });
+  walls.count = k;
+  world.add(walls);
+
+  zoneDiscs = m.zones.map((z) => {
+    const d = new THREE.Mesh(new THREE.CircleGeometry(z.r, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.15, depthWrite: false }));
+    d.position.set(z.x, 0.05, z.y);
+    world.add(d);
+    return d;
+  });
+  zoneArcs = m.zones.map((z) => {
+    const a = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide }));
+    a.position.set(z.x, 0.1, z.y);
+    world.add(a);
+    return a;
+  });
+
+  // fog: one texel per cell, black where the chosen side can't see
+  fogTex = new THREE.DataTexture(new Uint8Array(m.cols * m.rows * 4), m.cols, m.rows);
+  fogTex.magFilter = THREE.LinearFilter;
+  fogMesh = new THREE.Mesh(new THREE.PlaneGeometry(m.width, m.height).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: fogTex, transparent: true, depthWrite: false }));
+  fogMesh.position.set(m.width / 2, WALL_H + 0.5, m.height / 2);
+  fogMesh.renderOrder = 2;
+  world.add(fogMesh);
+
+  shotLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8 }));
+  world.add(shotLines);
+  projMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.7, 8, 6), new THREE.MeshBasicMaterial({ color: '#ffe08a' }), 512);
+  projMesh.count = 0;
+  world.add(projMesh);
+
+  // ?focus=x,y,distance opens on a spot (sim metres), e.g. ?focus=40,200,60 for side 0's base on bastion;
+  // ?focus=army0,distance (or army1) centres on that side's army at the first snapshot
+  const focus = new URLSearchParams(location.search).get('focus') ?? '';
+  armyFocus = /^army[01]/.test(focus) ? { side: Number(focus[4]), dist: Number(focus.split(',')[1]) || 60 } : null;
+  const [fx, fy, fd] = focus.split(',').map(Number);
+  const tx = Number.isFinite(fx) ? fx : m.width / 2, ty = Number.isFinite(fy) ? fy : m.height / 2;
+  const dist = Number.isFinite(fd) ? fd : Math.max(m.width, m.height) * 1.1;
+  controls.target.set(tx, 0, ty);
+  camera.position.set(tx, dist * 0.7, ty + dist * 0.7);
+  controls.update();
+}
+
+// ---------- network ----------
+let ws: WebSocket;
+function connect(): void {
+  ws = new WebSocket(`ws://${location.hostname}:${new URLSearchParams(location.search).get('port') ?? 8787}`); // ?port= for a second server
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data) as ServerMsg;
+    if (msg.t === 'init') {
+      init = msg; prev = cur = null;
+      $('seed').textContent = `${msg.map.name} · seed ${msg.seed}`;
+      for (const t of msg.types) loadModel(t.model);
+      buildMap(msg.map);
+    } else if (msg.t === 'role') onRole(msg.side, msg.players);
+    else { prev = cur; cur = msg; curAt = performance.now(); onSnap(msg); }
+  };
+  ws.onclose = () => setTimeout(connect, 1000);
+}
+const send = (msg: ClientMsg) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg));
+
+for (const s of SPEEDS) {
+  const b = document.createElement('button');
+  b.textContent = `${s}×`;
+  b.dataset.speed = String(s);
+  b.onclick = () => send({ t: 'speed', v: s });
+  $('speeds').append(b);
+}
+$('pause').onclick = () => send({ t: 'pause', v: !cur?.paused });
+$('restart').onclick = () => send({ t: 'restart', seed: init?.seed });
+$('next').onclick = () => send({ t: 'restart', seed: (init?.seed ?? 0) + 1 });
+const setFog = (f: number) => { fogSide = f; for (const b of document.querySelectorAll<HTMLElement>('[data-fog]')) b.classList.toggle('on', Number(b.dataset.fog) === f); };
+for (const b of document.querySelectorAll<HTMLElement>('[data-fog]')) b.onclick = () => setFog(Number(b.dataset.fog));
+setFog(fogSide); // reflect ?fog= in the buttons
+addEventListener('keydown', (e) => {
+  if (e.key === ' ') { e.preventDefault(); send({ t: 'pause', v: !cur?.paused }); }
+  if ((e.key === 'f' || e.key === 'F') && mySide < 0) setFog(fogSide === 1 ? -1 : fogSide + 1); // players only get their own fog
+});
+
+let armyFocus: { side: number; dist: number } | null = null;
+
+function onSnap(m: SnapMsg): void {
+  if (!init) return;
+  updateBuyBar(m);
+  if (armyFocus) {
+    const us = m.units.filter((u) => u[2] === armyFocus!.side);
+    if (us.length) {
+      const x = us.reduce((a, u) => a + u[3], 0) / us.length, y = us.reduce((a, u) => a + u[4], 0) / us.length, d = armyFocus.dist;
+      controls.target.set(x, 0, y);
+      camera.position.set(x, d * 0.7, y + d * 0.7);
+      armyFocus = null;
+    }
+  }
+  // panel
+  for (const b of $('speeds').children) (b as HTMLElement).classList.toggle('on', Number((b as HTMLElement).dataset.speed) === m.speed);
+  $('pause').textContent = m.paused ? 'Resume' : 'Pause';
+  const t = (m.tick / 20).toFixed(1);
+  $('status').textContent = m.winner !== null ? (m.winner === -1 ? `Draw at ${t}s` : `Side ${m.winner} wins at ${t}s`) : `${t}s${m.stalled ? ' — STALLED' : ''}${m.paused ? ' — paused' : ''}`;
+  for (const side of [0, 1]) {
+    const it = m.intents[side], [credits, pop, cap] = m.econ[side] ?? [0, 0, 0];
+    $(`side${side}`).innerHTML = `<b>Side ${side}</b> · ${m.units.filter((u) => u[2] === side).length} units` +
+      (init.map.zones.length ? ` · ${m.zones.filter((z) => z[0] === side).length} zones<br>${credits} cr · squads ${pop}/${cap}` : '') +
+      (it ? `<br>goal <b>${it.goal}</b> · ratio ${Number.isFinite(it.ratio) ? it.ratio.toFixed(2) : '∞'}` : '');
+  }
+  // units: add new, drop dead
+  const alive = new Set<number>();
+  for (const u of m.units) {
+    alive.add(u[0]);
+    if (units.has(u[0])) continue;
+    const type = init.types[u[1]], root = new THREE.Group(), body = makeBody(type);
+    root.add(body);
+    const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: SIDE_COLOR[u[2]], transparent: true }));
+    ring.scale.setScalar(Math.max(type.radius * 1.6, 1.2));
+    ring.position.y = type.cls === 'air' ? -AIR_H + 0.15 : 0.15; // stays on the ground under aircraft
+    root.add(ring);
+    world.add(root);
+    units.set(u[0], { root, body, ring, type, placeholder: !!type.model && !templates.has(type.model), side: u[2], squad: u[7] });
+  }
+  for (const [id, o] of units) if (!alive.has(id)) { world.remove(o.root); units.delete(id); }
+  // zones
+  m.zones.forEach(([owner, progress], i) => {
+    (zoneDiscs[i].material as THREE.MeshBasicMaterial).color = owner < 0 ? new THREE.Color('#ffffff') : SIDE_COLOR[owner];
+    const z = init!.map.zones[i], arc = Math.abs(progress) * Math.PI * 2;
+    zoneArcs[i].geometry.dispose();
+    zoneArcs[i].geometry = new THREE.RingGeometry(z.r, z.r + 1.5, 48, 1, Math.PI / 2, arc).rotateX(-Math.PI / 2);
+    (zoneArcs[i].material as THREE.MeshBasicMaterial).color = SIDE_COLOR[progress >= 0 ? 0 : 1];
+  });
+  // fog texture
+  if (fogTex && fogMesh) {
+    fogMesh.visible = fogSide >= 0;
+    if (fogSide >= 0) {
+      const { cols, rows } = init.map, bits = unpackBits(m.fog[fogSide], cols * rows), d = fogTex.image.data as Uint8Array;
+      // the rotated plane puts texture row 0 at sim y = height, so map row r goes to texel row rows-1-r (was mirrored)
+      for (let i = 0; i < bits.length; i++) {
+        const c = i % cols, r = (i - c) / cols;
+        d[((rows - 1 - r) * cols + c) * 4 + 3] = bits[i] ? 0 : 170;
+      }
+      fogTex.needsUpdate = true;
+    }
+  }
+  // shots and shells
+  const pos: number[] = [], col: number[] = [];
+  for (const s of m.shots) {
+    const c = SIDE_COLOR[s[4]];
+    pos.push(s[0], 1.5, s[1], s[2], 1.5, s[3]);
+    col.push(c.r, c.g, c.b, 1, 1, 0.8);
+  }
+  shotLines.geometry.dispose();
+  shotLines.geometry = new THREE.BufferGeometry();
+  shotLines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  shotLines.geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  const mtx = new THREE.Matrix4();
+  projMesh.count = Math.min(m.proj.length, 512);
+  for (let i = 0; i < projMesh.count; i++) projMesh.setMatrixAt(i, mtx.makeTranslation(m.proj[i][0], 3, m.proj[i][1]));
+  projMesh.instanceMatrix.needsUpdate = true;
+}
+
+// ---------- frame ----------
+function frame(): void {
+  requestAnimationFrame(frame);
+  panCamera();
+  for (const p of [...pings]) { // order confirmations fade out
+    const a = (performance.now() - p.userData.t0) / 600;
+    if (a >= 1) { world.remove(p); pings.delete(p); } else { p.scale.setScalar(1 + a); (p.material as THREE.MeshBasicMaterial).opacity = 1 - a; }
+  }
+  const w = innerWidth, h = innerHeight;
+  if (renderer.domElement.width !== Math.floor(w * devicePixelRatio)) { renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+  controls.update();
+  if (init && cur) {
+    const a = Math.min(1, (performance.now() - curAt) / 50);
+    const prevPos = new Map(prev?.units.map((u) => [u[0], u]) ?? []);
+    const fog = fogSide >= 0 ? unpackBits(cur.fog[fogSide], init.map.cols * init.map.rows) : null;
+    const m = init.map;
+    const deployOf = new Map(cur.squads.map((s) => [s[0], DEPLOY_STATES[s[9]] ?? 'mobile']));
+    for (const u of cur.units) {
+      const o = units.get(u[0]);
+      if (!o) continue;
+      const p = prevPos.get(u[0]), x = p ? p[3] + (u[3] - p[3]) * a : u[3], y = p ? p[4] + (u[4] - p[4]) * a : u[4];
+      o.root.position.set(x, o.type.cls === 'air' ? AIR_H : 0, y);
+      o.root.rotation.y = Math.atan2(Math.cos(u[6]), Math.sin(u[6])); // models face +z; sim facing is an angle in (x, y)
+      (o.ring.material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.65 * u[5];
+      (o.ring.material as THREE.MeshBasicMaterial).color = selected.has(o.squad) ? WHITE : SIDE_COLOR[o.side];
+      if (o.type.deployTime) { // lockdown: barrel flat when mobile, raised when deployed, halfway while switching
+        const b = o.body.getObjectByName('barrel'), dep = deployOf.get(u[7]);
+        if (b) b.rotation.x = dep === 'deployed' ? Math.PI / 4 : dep === 'mobile' ? Math.PI / 2.2 : Math.PI / 3;
+      }
+      // a side's view hides enemies it can't see
+      o.root.visible = !fog || u[2] === fogSide || fog[Math.min(m.rows - 1, Math.floor(y / m.cell)) * m.cols + Math.min(m.cols - 1, Math.floor(x / m.cell))] === 1;
+      // a unit created before its model finished loading gets the model as soon as it's there
+      if (o.placeholder && templates.has(o.type.model)) { o.root.remove(o.body); o.body = makeBody(o.type); o.root.add(o.body); o.placeholder = false; }
+    }
+  }
+  renderer.render(scene, camera);
+}
+
+// ================= playing a side =================
+// Commands go to the server like a bot's (validated there; you only ever command your own side) and the server only
+// sends this connection what that side can see.
+const WHITE = new THREE.Color('#ffffff');
+let mySide = -1;
+const selected = new Set<number>(); // squad ids
+let armed = false; // A pressed: the next left-click is an attack-move
+const keys = new Set<string>();
+const pings = new Set<THREE.Mesh>();
+
+function onRole(side: number, players: [string, string]): void {
+  mySide = side;
+  selected.clear();
+  for (const b of document.querySelectorAll<HTMLElement>('[data-join]')) b.classList.toggle('on', Number(b.dataset.join) === side);
+  for (const sel of document.querySelectorAll<HTMLSelectElement>('[data-diff]')) {
+    const sd = Number(sel.dataset.diff);
+    sel.disabled = players[sd] === 'human';
+    if (players[sd] !== 'human') sel.value = players[sd];
+  }
+  // playing: left = select, right = order, middle-drag = pan; spectating: the usual map controls
+  controls.mouseButtons = side >= 0 ? { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: null } : { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+  setFog(side >= 0 ? side : -1); // a player sees through their own side's eyes (the server only sends that anyway)
+  $('fogrow').style.display = side >= 0 ? 'none' : '';
+  $('buy').style.display = side >= 0 && init?.map.zones.length ? 'flex' : 'none';
+  $('help').textContent = side >= 0
+    ? 'Left: select (drag = box, Shift = add) · Right: move / attack enemy · A then left-click: attack-move · H hold · R retreat · D deploy/pack artillery · Esc clear · W/S/arrows pan · Q/E rotate · wheel zoom · middle-drag pan'
+    : 'Drag: pan · right-drag: rotate · wheel: zoom · Space: pause · ring under a unit = team (dimmer = hurt)';
+  buildBuyBar();
+}
+for (const b of document.querySelectorAll<HTMLElement>('[data-join]')) b.onclick = () => send({ t: 'join', side: Number(b.dataset.join) as 0 | 1 | -1 });
+for (const sel of document.querySelectorAll<HTMLSelectElement>('[data-diff]')) sel.onchange = () => send({ t: 'difficulty', side: Number(sel.dataset.diff) as 0 | 1, level: sel.value as 'easy' | 'normal' | 'hard' });
+
+function command(c: Omit<Command, 'side'>): void {
+  if (mySide < 0) return;
+  send({ t: 'command', cmd: { ...c, side: mySide as 0 | 1 } });
+}
+function ping(x: number, y: number, color: string): void {
+  const p = new THREE.Mesh(new THREE.RingGeometry(2, 3, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true }));
+  p.position.set(x, 0.3, y);
+  p.userData.t0 = performance.now();
+  world.add(p);
+  pings.add(p);
+}
+function setMode(text: string): void {
+  $('mode').textContent = text;
+  $('mode').style.display = text ? 'block' : 'none';
+}
+
+// screen <-> world
+const ndc = new THREE.Vector3(), ray = new THREE.Raycaster(), ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+function toScreen(p: THREE.Vector3): [number, number] {
+  ndc.copy(p).project(camera);
+  return [((ndc.x + 1) / 2) * innerWidth, ((1 - ndc.y) / 2) * innerHeight];
+}
+function groundAt(px: number, py: number): { x: number; y: number } | null {
+  ray.setFromCamera(new THREE.Vector2((px / innerWidth) * 2 - 1, -((py / innerHeight) * 2 - 1)), camera);
+  const hit = new THREE.Vector3();
+  return ray.ray.intersectPlane(ground, hit) ? { x: hit.x, y: hit.z } : null;
+}
+/** The unit drawn nearest a screen point (within 22 px) that passes `want`. */
+function unitAt(px: number, py: number, want: (o: UnitObj) => boolean): UnitObj | null {
+  let best: UnitObj | null = null, bd = 22 * 22;
+  for (const o of units.values()) {
+    if (!o.root.visible || !want(o)) continue;
+    const [sx, sy] = toScreen(o.root.position), d = (sx - px) ** 2 + (sy - py) ** 2;
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best;
+}
+
+// hover: what is this, and what does it beat / lose to (rocket troopers and riflemen look alike from afar)
+const ROLE_HINT: Record<string, string> = {
+  line: '', scout: 'scout: fast, sees far, fragile',
+  antiVehicle: 'anti-vehicle: shreds vehicles, weak vs infantry',
+  antiAir: 'anti-air: shreds aircraft, weak vs ground',
+  artillery: 'artillery: long range, must deploy (D), helpless up close',
+};
+const CLASS_HINT: Record<string, string> = { infantry: 'beats air, loses to vehicles', vehicle: 'beats infantry, loses to air', air: 'beats vehicles, loses to infantry' };
+const tip = document.createElement('div');
+Object.assign(tip.style, { position: 'fixed', pointerEvents: 'none', background: '#1b2027ee', padding: '4px 8px', borderRadius: '4px', fontSize: '12px', display: 'none', whiteSpace: 'nowrap' });
+document.body.append(tip);
+addEventListener('pointermove', (e) => {
+  const o = unitAt(e.clientX, e.clientY, () => true);
+  if (!o) { tip.style.display = 'none'; return; }
+  tip.innerHTML = `<b style="color:#${SIDE_COLOR[o.side].getHexString()}">${o.type.name}</b> · ${o.type.cls}, ${CLASS_HINT[o.type.cls]}` + (ROLE_HINT[o.type.role] ? `<br>${ROLE_HINT[o.type.role]}` : '');
+  Object.assign(tip.style, { display: 'block', left: `${e.clientX + 14}px`, top: `${e.clientY + 14}px` });
+});
+
+// mouse: left selects (click or box), right orders (move, or attack the enemy under the cursor)
+const canvas = renderer.domElement, box = $('box');
+let dragFrom: [number, number] | null = null;
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointerdown', (e) => {
+  if (mySide < 0) return;
+  if (e.button === 0) {
+    if (armed) {
+      const g = groundAt(e.clientX, e.clientY);
+      if (g && selected.size) { command({ squads: [...selected], kind: 'attackMove', x: g.x, y: g.y }); ping(g.x, g.y, '#ffb03a'); }
+      armed = false;
+      setMode('');
+      return;
+    }
+    dragFrom = [e.clientX, e.clientY];
+  } else if (e.button === 2 && selected.size) {
+    const enemy = unitAt(e.clientX, e.clientY, (o) => o.side !== mySide);
+    if (enemy) { command({ squads: [...selected], kind: 'attack', target: enemy.squad }); ping(enemy.root.position.x, enemy.root.position.z, '#ff5a4a'); return; }
+    const g = groundAt(e.clientX, e.clientY);
+    if (g) { command({ squads: [...selected], kind: 'move', x: g.x, y: g.y }); ping(g.x, g.y, '#7ddc6b'); }
+  }
+});
+addEventListener('pointermove', (e) => {
+  if (!dragFrom) return;
+  const [x0, y0] = dragFrom, w = Math.abs(e.clientX - x0), h = Math.abs(e.clientY - y0);
+  if (w + h < 6) return;
+  Object.assign(box.style, { display: 'block', left: `${Math.min(x0, e.clientX)}px`, top: `${Math.min(y0, e.clientY)}px`, width: `${w}px`, height: `${h}px` });
+});
+addEventListener('pointerup', (e) => {
+  if (!dragFrom || e.button !== 0) return;
+  const [x0, y0] = dragFrom;
+  dragFrom = null;
+  box.style.display = 'none';
+  if (!e.shiftKey) selected.clear();
+  if (Math.abs(e.clientX - x0) + Math.abs(e.clientY - y0) < 6) { // a click: the squad under the cursor
+    const o = unitAt(e.clientX, e.clientY, (u) => u.side === mySide);
+    if (o) selected.add(o.squad);
+    return;
+  }
+  const [l, r, t, b] = [Math.min(x0, e.clientX), Math.max(x0, e.clientX), Math.min(y0, e.clientY), Math.max(y0, e.clientY)];
+  for (const o of units.values()) {
+    if (o.side !== mySide) continue;
+    const [sx, sy] = toScreen(o.root.position);
+    if (sx >= l && sx <= r && sy >= t && sy <= b) selected.add(o.squad);
+  }
+});
+
+// keys: orders while playing, camera always
+addEventListener('keydown', (e) => {
+  keys.add(e.key.toLowerCase());
+  if (mySide < 0) return;
+  const k = e.key.toLowerCase(), sel = [...selected];
+  if (k === 'escape') { selected.clear(); armed = false; setMode(''); return; }
+  if (!sel.length) return;
+  if (k === 'a') { armed = true; setMode('Attack-move: left-click a spot (Esc cancels)'); }
+  else if (k === 'h') command({ squads: sel, kind: 'hold' });
+  else if (k === 'r') command({ squads: sel, kind: 'retreat' });
+  else if (k === 'd') { // deploy if any selected artillery is mobile, else pack up
+    const deps = cur?.squads.filter((s) => selected.has(s[0]) && init!.types[s[8]].deployTime > 0) ?? [];
+    if (deps.length) command({ squads: deps.map((s) => s[0]), kind: 'deploy', deploy: deps.some((s) => DEPLOY_STATES[s[9]] === 'mobile') });
+  }
+});
+addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
+addEventListener('blur', () => keys.clear());
+function panCamera(): void {
+  const speed = camera.position.distanceTo(controls.target) * 0.015;
+  const fwd = new THREE.Vector3().subVectors(controls.target, camera.position).setY(0).normalize(), right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+  const move = new THREE.Vector3();
+  const playing = mySide >= 0; // A and D are orders while playing, so they only pan when spectating
+  if (keys.has('w') || keys.has('arrowup')) move.add(fwd);
+  if (keys.has('s') || keys.has('arrowdown')) move.sub(fwd);
+  if (keys.has('arrowright') || (!playing && keys.has('d'))) move.add(right);
+  if (keys.has('arrowleft') || (!playing && keys.has('a'))) move.sub(right);
+  if (move.lengthSq()) { move.normalize().multiplyScalar(speed); camera.position.add(move); controls.target.add(move); }
+  const turn = (keys.has('q') ? 1 : 0) - (keys.has('e') ? 1 : 0);
+  if (turn) { const off = camera.position.clone().sub(controls.target).applyAxisAngle(new THREE.Vector3(0, 1, 0), turn * 0.03); camera.position.copy(controls.target).add(off); }
+}
+
+// reinforcements: one button per unit type, called in at our owned zone nearest the camera's focus
+function buildBuyBar(): void {
+  const bar = $('buy');
+  bar.innerHTML = '';
+  for (const t of init?.types ?? []) {
+    const b = document.createElement('button');
+    b.dataset.type = t.id;
+    b.innerHTML = `<b>${t.name}</b><span class="muted">${squadCost(t)} cr</span>`;
+    b.onclick = () => {
+      if (!cur || !init) return;
+      const own = init.map.zones.map((z, i) => ({ z, i })).filter(({ i }) => cur!.zones[i][0] === mySide);
+      const near = (z: { x: number; y: number }) => Math.hypot(z.x - controls.target.x, z.y - controls.target.z);
+      const at = own.sort((a, c) => near(a.z) - near(c.z))[0];
+      if (at) { command({ squads: [], kind: 'reinforce', typeId: t.id, zone: at.i }); ping(at.z.x, at.z.y, '#4ea1ff'); }
+    };
+    bar.append(b);
+  }
+}
+function updateBuyBar(m: SnapMsg): void {
+  if (mySide < 0 || !init) return;
+  const [credits, pop, cap] = m.econ[mySide] ?? [0, 0, 0];
+  for (const b of $('buy').querySelectorAll<HTMLButtonElement>('button')) {
+    const t = init.types.find((ty) => ty.id === b.dataset.type)!;
+    b.disabled = credits < squadCost(t) || pop >= cap;
+  }
+  for (const id of [...selected]) if (!m.squads.some((s) => s[0] === id)) selected.delete(id); // dead squads drop out
+}
+
+connect();
+frame();

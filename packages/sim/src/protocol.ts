@@ -1,0 +1,119 @@
+import type { Intent } from './ai/commander.ts';
+import { UNIT_TYPES, popCap } from './data.ts';
+import type { World } from './sim.ts';
+import { visible } from './sim.ts';
+import type { Command, Shot, Side, UnitType, ZoneDef } from './types.ts';
+
+// Renderer-agnostic wire format. JSON for now.
+// shortcut: full snapshots each broadcast; switch to per-side deltas + binary when unit counts or remote play need it.
+
+export const SQUAD_STATES = ['idle', 'moving', 'engaging', 'retreating'] as const;
+export const ORDER_KINDS = ['none', 'move', 'attackMove', 'attack', 'hold', 'retreat'] as const;
+export const DEPLOY_STATES = ['mobile', 'deploying', 'deployed', 'packing'] as const;
+
+export interface InitMsg {
+  t: 'init';
+  seed: number;
+  map: { id: string; name: string; width: number; height: number; cell: number; cols: number; rows: number; blocked: number[]; spawns: { x: number; y: number }[]; zones: ZoneDef[] };
+  types: UnitType[];
+  bots: [string, string];
+}
+
+export interface SnapMsg {
+  t: 'snap';
+  tick: number;
+  speed: number;
+  paused: boolean;
+  /** [id, typeIndex, side, x, y, hpFrac, facing, squad] */
+  units: number[][];
+  /** [x, y, side] */
+  proj: number[][];
+  /** [x1, y1, x2, y2, side] */
+  shots: number[][];
+  /** [id, side, cx, cy, stateIndex, orderKindIndex, orderX, orderY, typeIndex, deployIndex] */
+  squads: number[][];
+  intents: [Intent | null, Intent | null];
+  /** per zone: [owner (-1 neutral), progress -1..1] */
+  zones: number[][];
+  /** per side: [credits, squads, capacity] */
+  econ: number[][];
+  /** per side: visibility bitset (cell i = bit i), base64 */
+  fog: [string, string];
+  winner: number | null;
+  stalled: boolean;
+  log: string[];
+}
+
+/** Which side this connection controls (-1 = spectator) and who is playing what. */
+export interface RoleMsg { t: 'role'; side: Side | -1; players: [string, string] }
+
+export type ServerMsg = InitMsg | SnapMsg | RoleMsg;
+
+export type ClientMsg =
+  | { t: 'speed'; v: number }
+  | { t: 'pause'; v: boolean }
+  | { t: 'restart'; seed?: number }
+  | { t: 'join'; side: Side | -1 } // take a side (its bot stops) or go back to spectating
+  | { t: 'command'; cmd: Command } // only for the side you control; validated by the sim like a bot's
+  | { t: 'difficulty'; side: Side; level: 'easy' | 'normal' | 'hard' };
+
+const r2 = (v: number) => Math.round(v * 100) / 100;
+const typeIndex = new Map(UNIT_TYPES.map((t, i) => [t.id, i]));
+
+export function encodeInit(w: World, bots: [string, string]): InitMsg {
+  const m = w.map;
+  return {
+    t: 'init', seed: w.seed, types: UNIT_TYPES, bots,
+    map: { id: m.id, name: m.name, width: m.width, height: m.height, cell: m.cell, cols: m.cols, rows: m.rows, blocked: [...m.blocked], spawns: m.spawns, zones: m.zones },
+  };
+}
+
+/**
+ * A snapshot for a spectator (viewSide -1: everything) or a player (only what that side can see: enemies outside its
+ * fog, the enemy's credits, intents and fog never leave the server, the same information a bot gets).
+ */
+export function encodeSnap(w: World, shots: Shot[], intents: [Intent | null, Intent | null], speed: number, paused: boolean, viewSide: Side | -1 = -1): SnapMsg {
+  if (viewSide !== -1) {
+    const seen = (x: number, y: number) => visible(w, viewSide, x, y);
+    const full = encodeSnap(w, shots, intents, speed, paused);
+    const shownSquads = new Set(w.units.filter((u) => u.alive && (u.side === viewSide || seen(u.x, u.y))).map((u) => u.squad));
+    return {
+      ...full,
+      units: full.units.filter((u) => u[2] === viewSide || seen(u[3], u[4])),
+      proj: full.proj.filter((p) => p[2] === viewSide || seen(p[0], p[1])),
+      shots: full.shots.filter((s) => s[4] === viewSide || seen(s[0], s[1]) || seen(s[2], s[3])),
+      // enemy squads only by where they are; their orders stay hidden
+      squads: full.squads.filter((s) => shownSquads.has(s[0])).map((s) => (s[1] === viewSide ? s : [s[0], s[1], s[2], s[3], 0, 0, s[2], s[3], s[8], s[9]])),
+      intents: viewSide === 0 ? [intents[0], null] : [null, intents[1]],
+      econ: full.econ.map((e, sd) => (sd === viewSide ? e : [-1, -1, e[2]])), // capacity follows from public zones
+      fog: viewSide === 0 ? [full.fog[0], ''] : ['', full.fog[1]],
+    };
+  }
+  return {
+    t: 'snap', tick: w.tick, speed, paused, winner: w.winner, stalled: w.stalled, intents, log: w.log.slice(-10),
+    zones: w.zones.map((z) => [z.owner, r2(z.progress)]),
+    econ: ([0, 1] as const).map((sd) => [Math.floor(w.credits[sd]), w.squads.filter((s) => s.alive && s.side === sd).length, popCap(w.zones, sd)]),
+    fog: [packBits(w.fog[0]), packBits(w.fog[1])],
+    units: w.units.filter((u) => u.alive).map((u) => [u.id, typeIndex.get(u.type.id)!, u.side, r2(u.x), r2(u.y), r2(u.hp / u.type.hp), r2(u.facing), u.squad]),
+    proj: w.projectiles.map((p) => [r2(p.x), r2(p.y), p.side]),
+    shots: shots.map((s) => [r2(s.x1), r2(s.y1), r2(s.x2), r2(s.y2), s.side]),
+    squads: w.squads.filter((s) => s.alive).map((s) => [
+      s.id, s.side, r2(s.cx), r2(s.cy), SQUAD_STATES.indexOf(s.state), ORDER_KINDS.indexOf(s.order.kind), r2(s.order.x), r2(s.order.y), typeIndex.get(s.type.id)!, DEPLOY_STATES.indexOf(s.deploy),
+    ]),
+  };
+}
+
+/** 0/1 cells -> base64 bitset (an eighth of the size of a 0/1 array; fog goes out every snapshot). */
+export function packBits(cells: Uint8Array): string {
+  const bytes = new Uint8Array(Math.ceil(cells.length / 8));
+  for (let i = 0; i < cells.length; i++) if (cells[i]) bytes[i >> 3] |= 1 << (i & 7);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+export function unpackBits(b64: string, n: number): Uint8Array {
+  const bin = atob(b64), out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) out[i] = (bin.charCodeAt(i >> 3) >> (i & 7)) & 1;
+  return out;
+}

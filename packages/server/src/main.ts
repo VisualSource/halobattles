@@ -1,0 +1,94 @@
+import { WebSocketServer, type WebSocket } from 'ws';
+import { DIFFICULTY, TICK_HZ, createMatch, encodeInit, encodeSnap, tickMatch, type ClientMsg, type Command, type InitMsg, type Match, type Shot, type Side } from '@rts/sim';
+
+const PORT = Number(process.env.PORT ?? 8787);
+const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16];
+const LEVELS = ['easy', 'normal', 'hard'] as const;
+
+let match: Match;
+let init: InitMsg;
+let speed = 1, paused = false, acc = 0, shots: Shot[] = [], endedAt = 0, stallLogged = false;
+let levels: [typeof LEVELS[number], typeof LEVELS[number]] = ['normal', 'normal'];
+let queued: Command[] = []; // human commands for the next tick
+
+const wss = new WebSocketServer({ port: PORT });
+const role = new Map<WebSocket, Side | -1>(); // every connection: spectator (-1) or the side it controls
+
+const controller = (side: Side) => [...role].find(([, s]) => s === side)?.[0];
+const players = (): [string, string] => [0, 1].map((sd) => (controller(sd as Side) ? 'human' : levels[sd])) as [string, string];
+
+function start(seed: number): void {
+  match = createMatch({ seed, map: process.env.MAP ?? 'bastion', bots: [DIFFICULTY[levels[0]], DIFFICULTY[levels[1]]] }); // MAP=open|large|choke|lanes too
+  match.human = [!!controller(0), !!controller(1)]; // whoever holds a side keeps it across matches
+  init = encodeInit(match.world, players());
+  shots = []; acc = 0; endedAt = 0; stallLogged = false; queued = [];
+  console.log(`match start seed=${seed} players=${players().join(' vs ')}`);
+  for (const ws of role.keys()) send(ws, init);
+}
+
+function send(ws: WebSocket, msg: object): void {
+  if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+}
+
+/** Tell everyone who plays what (and each connection its own side). */
+function announce(): void {
+  match.human = [!!controller(0), !!controller(1)];
+  for (const [ws, side] of role) send(ws, { t: 'role', side, players: players() });
+}
+
+wss.on('connection', (ws) => {
+  role.set(ws, -1);
+  send(ws, init);
+  send(ws, { t: 'role', side: -1, players: players() });
+  ws.on('close', () => { role.delete(ws); announce(); }); // a side left behind goes back to its bot
+  ws.on('message', (raw) => {
+    let m: ClientMsg;
+    try { m = JSON.parse(String(raw)); } catch { return; }
+    if (m?.t === 'speed' && SPEEDS.includes(m.v)) speed = m.v;
+    else if (m?.t === 'pause' && typeof m.v === 'boolean') paused = m.v;
+    else if (m?.t === 'restart') start(Number.isInteger(m.seed) && m.seed! >= 0 ? m.seed! : match.world.seed);
+    else if (m?.t === 'join' && (m.side === 0 || m.side === 1 || m.side === -1)) {
+      if (m.side !== -1) { const prev = controller(m.side); if (prev && prev !== ws) role.set(prev, -1); } // one human per side
+      role.set(ws, m.side);
+      announce();
+    } else if (m?.t === 'difficulty' && (m.side === 0 || m.side === 1) && LEVELS.includes(m.level)) {
+      levels[m.side] = m.level;
+      match.bots[m.side].cfg = DIFFICULTY[m.level];
+      announce();
+    } else if (m?.t === 'command' && m.cmd && typeof m.cmd === 'object') {
+      const side = role.get(ws);
+      // trust boundary: a player only commands their own side, now (no reaction delay: theirs is real);
+      // everything else about the command is validated by the sim exactly like a bot's
+      if (side === 0 || side === 1) queued.push({ ...m.cmd, side, atTick: undefined });
+    }
+  });
+});
+
+setInterval(() => {
+  const w = match.world;
+  if (!paused && w.winner === null) {
+    acc += speed;
+    for (; acc >= 1 && w.winner === null; acc--) {
+      tickMatch(match, queued);
+      queued = [];
+      shots.push(...w.shots);
+    }
+    if (w.stalled && !stallLogged) { stallLogged = true; console.log(w.log.at(-1)); } // live: log only, never force
+  }
+  if (w.winner !== null && !endedAt) {
+    endedAt = Date.now();
+    console.log(`seed=${w.seed} winner=${w.winner} at ${(w.tick / TICK_HZ).toFixed(1)}s`);
+  }
+  // each connection gets only what its role may see (players: their side's fog; spectators: everything)
+  const intents: [typeof match.bots[0]['intent'] | null, typeof match.bots[1]['intent'] | null] = [match.human[0] ? null : match.bots[0].intent, match.human[1] ? null : match.bots[1].intent];
+  const snaps = new Map<Side | -1, string>();
+  for (const [ws, side] of role) {
+    if (!snaps.has(side)) snaps.set(side, JSON.stringify(encodeSnap(w, shots.slice(-400), intents, speed, paused, side)));
+    if (ws.readyState === ws.OPEN) ws.send(snaps.get(side)!);
+  }
+  shots = [];
+  if (endedAt && Date.now() - endedAt > 5000) start(w.seed + 1);
+}, 1000 / TICK_HZ);
+
+start(Number(process.env.SEED ?? 1));
+console.log(`rts server on ws://localhost:${PORT}`);

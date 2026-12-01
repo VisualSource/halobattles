@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RTS Testbed 2D</title>
+    <style>
+      :root { color-scheme: dark; --bg: #111418; --panel: #1b2027; --text: #d8dee6; --muted: #8a94a3; --a: #4ea1ff; --b: #ff6a5c; }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, sans-serif; display: flex; height: 100vh; }
+      canvas { flex: 1; min-width: 0; display: block; }
+      aside { width: 300px; background: var(--panel); padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+      h1 { font-size: 14px; margin: 0; }
+      .row { display: flex; flex-wrap: wrap; gap: 4px; }
+      button { background: #2a313b; color: var(--text); border: 1px solid #3a434f; border-radius: 4px; padding: 4px 8px; cursor: pointer; font: inherit; }
+      button.on { background: #3d5a80; border-color: #5b84b8; }
+      .side { border-left: 3px solid; padding-left: 8px; }
+      .s0 { border-color: var(--a); } .s1 { border-color: var(--b); }
+      .muted { color: var(--muted); }
+      pre { margin: 0; white-space: pre-wrap; font: 11px/1.4 ui-monospace, monospace; color: var(--muted); }
+      .banner { font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <aside>
+      <h1>RTS Testbed <span class="muted" id="seed"></span></h1>
+      <div id="status" class="banner"></div>
+      <div class="row" id="speeds"></div>
+      <div class="row">
+        <button id="pause">Pause</button>
+        <button id="restart">Replay seed</button>
+        <button id="next">Next seed</button>
+        <button id="intent" class="on">Intent (I)</button>
+      </div>
+      <div class="row">Fog (F):
+        <button data-fog="-1" class="on">All</button>
+        <button data-fog="0">Side 0</button>
+        <button data-fog="1">Side 1</button>
+      </div>
+      <div class="side s0" id="side0"></div>
+      <div class="side s1" id="side1"></div>
+      <div class="muted">Circle = infantry · square = vehicle · triangle = air · dashed line = squad order · letter = unit type · rings = capture zones (arc = capture progress, HQ = home base)</div>
+      <pre id="log"></pre>
+    </aside>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,16 @@
+{
+  "name": "rts-testbed",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm -r --parallel --no-bail dev",
+    "test": "vitest run",
+    "check": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/ws": "^8.5.12",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
+  }
+}

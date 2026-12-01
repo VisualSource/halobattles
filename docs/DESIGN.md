@@ -1,0 +1,461 @@
+# RTS Testbed — Design
+
+A standalone testbed for **Empire at War–style ground skirmish** combat and AI. Goal: AI-vs-AI (and human-vs-AI) battles that *feel fair from a player's perspective*. Nothing is shared with `halobattles` at runtime; only the `.glb` models were copied in.
+
+## Fairness rules (hard)
+
+1. **Same commands.** Bots issue the exact `Command`s a human can (squad orders). They never touch world state.
+2. **Same fog.** Bots receive a `SideView` built from their side's fog of war. Enemy squads are remembered by last-seen position and fade out.
+3. **Human limits on bot orders.** APM token bucket + reaction delay (command executes `reaction` ms after the bot decided):
+
+   | Difficulty | APM | Reaction |
+   |---|---|---|
+   | easy | 60 | 600 ms |
+   | normal | 120 | 350 ms |
+   | hard | 200 | 250 ms |
+
+4. **Micro lives in the sim.** Auto-targeting (counter-aware), focus fire, kiting, min-range back-off, low-HP auto-retreat and group formations are sim behaviours every side gets. Bots cannot out-micro a human with moves the human can't make.
+5. **Same rules, symmetric start.** Mirrored maps, same army, damage resolved simultaneously at end of tick (no side-0-shoots-first bias).
+
+## Simulation
+
+- TypeScript, package `sim` is pure (no Node / DOM). Authoritative server runs it; renderers only draw.
+- 20 Hz fixed tick, deterministic: seeded RNG, no `Math.random`, stable iteration order. Determinism is for replays/batch on the same Node version, not cross-machine lockstep.
+- Continuous positions on a walkability grid (4 m cells). Ground movement: flow field per destination cell (cached, shared) + separation steering + squad cohesion. Air flies direct. No elevation yet.
+- Spatial hash for neighbour/target queries. Fog = per-side visibility grid from sight radii.
+- Design scale ~60 units/side; must stay sane at 500/side.
+
+## Combat
+
+- Halo Wars triangle by **class**: infantry > air > vehicle > infantry (×1.5 / ×0.6).
+- **Role** (line, scout, artillery, antiVehicle, antiAir) overrides damage vs a class and gives resistance vs the class it counters.
+- Deterministic damage: `dps × cooldown × mult × resist`. No dice.
+- Instant hits after a wind-up (reset by moving) + cooldown. Artillery and tank shells are projectiles with splash.
+
+## Orders
+
+Squads (EaW companies) are the unit of command: `move`, `attackMove`, `attack` (squad), `hold`, `retreat`, `stance` (aggressive / defensive / holdFire). A command to several squads spreads them into a role-based formation (artillery at the back, AA in the middle) — for humans and bots alike.
+
+## AI (Commander)
+
+Three layers: **Commander** (utility-ish goal choice: advance, gather, hold, attack, retreat, plus scouting) → **squad** state in the sim → **unit** micro in the sim.
+
+The core fix for trickling / snowballing is the **engagement check**: the army only commits when gathered and its Lanchester power estimate (dps × hp, counter-weighted, from fog memory) beats the enemy by the commit ratio. Patience lowers the commit ratio over time so mirrors don't stare at each other forever. In contact it retreats below the retreat ratio. Stragglers join the army instead of walking into the fight.
+
+### Scouts
+
+Scouts are never folded into the army. In priority order:
+1. **Evade** anything within 30 m that isn't a weaker group of scouts. This order is issued before any other.
+2. **Hunt** enemy scouts when 1.5× stronger. Even scout fights get broken off, because they only trade both sides' scouts away.
+3. **Rest** behind their own army when below 50 % hp.
+4. **Watch** the enemy main body from 38 m once it's been seen in the last 10 s: outside every weapon's range, inside the scout's 42 m sight.
+5. Otherwise follow mirrored scouting waypoints.
+
+Evading scouts bend their escape toward their own army, so hunters get dragged into its guns.
+
+The army supports its scouts in two ways:
+- **Enemy scouts aren't the enemy army.** They don't stop an advance, set the hold position or count as contact, unless scouts are all the enemy has left. Units still shoot them in range.
+- **Hold on a standoff line.** A holding army closes to about 55 m from the enemy army's centre, past line weapons and inside artillery range, instead of freezing where it first saw them.
+
+Result over 30 seeds: main armies first fire at 23 s (was 44 s), 97 of 240 scouts survive, and a match takes about 103 s. The split over 200 seeds is 103/97.
+
+### Attack = push + cover
+
+When the Commander attacks with artillery, it splits the army into two groups:
+- **Push:** everything except artillery. It attack-moves at its own group speed, no longer slowed to artillery's 3.5 m/s.
+- **Cover:** artillery attack-moves to a firing spot 48 m behind the push target and shells from there. The push and the watching scouts provide its vision.
+
+**Bombard, then push.** For up to 10 s (two volleys), while no enemy army unit is within 35 m of the push, the push waits on the standoff line.
+
+A/B switches in `BotConfig` (`noArtilleryCover`, `noBombard`) and `scripts/ab.ts` measure each tactic (normal bots, 200 seeds, sides swapped):
+
+| Tactic | 1 artillery squad (default army) | 3 artillery squads |
+|---|---|---|
+| Cover vs no cover | 49 % | **61 %** |
+| Bombard + cover vs cover only | 48 % | 55 % |
+
+In the default army the effect is within noise; artillery is about 9 % of its value. Artillery fires from about 52 m and never has an enemy inside its minimum range.
+
+### Task groups: pin and flank
+
+When an attack starts with at least 6 push squads and nothing within 35 m, the Commander splits off a **flank group**: the fastest third of the push squads (in the default army, hornets plus two vehicle squads).
+- **Flank group:** uses plain moves to reach a staging point 70 m to the side of the enemy, picking the side with more room once per attack. It attack-moves in when it's staged, after 30 s, or when it's pressed itself.
+- **Main group (the "anvil"):** holds the standoff line (`pin`) while artillery shells, and fights normally if pressed. A pressed main group does **not** call the flank in early. That early recall was the first version and gave only 58 % against a non-flanking bot; letting the flank keep going gave 75 %.
+- **While the flank is out**, it's left out of the army's centre and spread, so the gather check doesn't call it back. It rejoins the army's orders when the attack ends.
+
+**Who flanks:** squads are ranked by speed first, with counter value against the enemy's remaining roster breaking ties (for example scorpion vs AA, both 5 m/s). Picking by counters first chose slow infantry; that bot lost 20/80 to the speed-first one and stopped beating non-flankers.
+
+**Easy bots don't flank** (`noFlank`).
+
+**Guard (reacting to flanks):** an enemy army squad counts as a flank when it's within 80 m of our army and either more than 35 m off the line to their main body or behind us. It also counts when it's more than 40 m away from their main body (a group splitting off). The guard is the squads that best counter that threat, added until they're 1.3× stronger than it, using at most a third of the main body. Guards post 25 m out on the threatened side and stay assigned while the threat lasts. **Measured effect: none (49–52 %).** In practice:
+- the guard fires about 7 s after an enemy flank forms, which is about when the flank hits;
+- flanks are mostly unseen until they're close, which is fair fog;
+- the flankers are hornets at 10 m/s, faster than anything that can come to meet them.
+
+It stays in as readable behaviour, but don't count on it until there's flank vision (scouts on the wings) or threat-aware routing.
+
+`flankWhy` records why each flank went in. Over 40 mirror seeds every flank went in as `flank pressed` after about 8 s, often because it met the enemy's flank group, since both sides pick the roomier side.
+
+**Flank staging:** 40 m past the outermost enemy squad this side has seen, 10 m short of their line. A side only counts if that point is at least 12 m inside the map; no valid side means no flank. A fixed 70 m swing used to get clamped to the map edge.
+
+### Danger-aware routing (`ai/threat.ts`), opt-in
+
+- **Threat map:** per side, each grid cell gets the dps of every *remembered* enemy squad that could reach it (weapon range + 8 m), faded by how old the sighting is. It never uses more than that side has seen.
+- **Safe path:** A* where a step costs distance × (1 + threat / 20). It returns waypoints about 24 m apart. Air-only groups ignore walls. Ties are broken mirror-symmetrically (nearer the centre line first).
+- **Used by:** flank groups when `threatRoute` is set. They pick the side with the cheaper route and follow it one waypoint at a time with move orders (APM like a human), replanning every 5 s.
+
+**Measured: it doesn't help on open maps,** so it's off by default. Results are full bot vs variant, 200 seeds, sides swapped:
+
+| Flank setup vs no flanking | Open | Large (400×240) |
+|---|---|---|
+| **Form at attack, straight route (default)** | **76 %** | 45–47 % |
+| Form at attack, safe route | 67 % | 48 % |
+| Form while holding (`holdFlank`), straight route | 70 % | 43 % |
+| Form while holding, safe route | 58 % | 52 % |
+
+On open ground there's nothing to hide behind, so "safe" just means "longer". A flank wins by hitting quickly from an angle while the enemy is engaged, so arriving later throws that away. Forming flanks while holding sounded better (a real pin and flank), but in practice the flank stood exposed beside the enemy. On the large map no flank setup helps yet, because the swing is too long. **Re-test `threatRoute` on the chokepoint and lanes maps,** where real alternative routes exist.
+
+### Goal memory (from EaW's AI): a bonus for continuing, a penalty after failing
+
+Measuring first showed that the Commander's main goal rarely flip-flopped (1.9 switches per minute; the hysteresis already covered it). The churn was in **scouts**: their label changed 17.8 times per squad-minute, and scout orders used about half of each bot's action budget. Changes (`noGoalMemory` turns them all off):
+
+**Bonus for continuing:**
+- ~~Scouts keep evading 10 m past the trigger radius, running to the spot already chosen.~~ **Removed:** after the RNG fix it measured 42/58 against no goal memory on the open map. A scout fleeing to a stale spot watches less, and the army loses its vision. It was also the only part that calmed scouts.
+- Hunting starts at 1.5× strength but continues down to 1.1×.
+- A watch spot is kept unless the ideal one moved more than 12 m.
+- A retreat holds until no enemy army has been within contact range + 20 m for 4 s. Without this, the failure penalty below caused a retreat ↔ hold loop: 25 % of goals lasted under 2 s.
+
+**Penalty after failing:**
+- A hunt that costs the scout 15 % hp bans hunting for that scout for 20 s.
+- An attack that ends in retreat adds 0.3 to the commit ratio, fading over 30 s.
+
+| Measured (normal mirror) | Before | With evade hold | Final |
+|---|---|---|---|
+| Goals lasting < 2 s | 7 % | 4 % | **2 %** |
+| Re-attack < 20 s after a retreat (30 matches) | 1 | 0 | 0 |
+| Scout label changes per squad-minute | 17.8 | 14.0 | 18.5 |
+| Commands per bot-minute | 92 | 76 | 95 |
+| Win rate vs `noGoalMemory` (paired) | — | 42 % open | 51 / 50 / 49 / 48 % (open / large / choke / lanes) |
+
+Final verdict: steadier top-level goals at no cost. Calmer scouts cost win rate: they're better twitchy and watching.
+
+Two more mirror bugs turned up along the way:
+- **Flow-field tie-breaks** used scan order and now use the same centre-line rule as A\*.
+- **Points exactly on the map's centre line.** A cell grid can't mirror them: x = w/2 resolved to the same column for both sides. Scout midpoints now sit 2 m on their own side, and the search grid has no centre column.
+
+### Maps: chokepoints and lanes
+
+- **`choke`** (320×200 m): a 32 m wall down the middle with two 20 m gaps, near the top and bottom.
+- **`lanes`** (400×200 m): three lanes split by two long walls between the base areas, each with a 32 m crossing in the middle.
+
+Run either with `MAP=choke` or `MAP=lanes` (server, `batch.ts`, `ab.ts`, `mirror.ts`).
+
+Fixes the wall maps forced:
+- **Walls are solid.** A unit inside a blocked cell may only walk toward the nearest open cell (it used to move freely there), and spawn slots snap to open ground. Measured: 0 % of ground unit-ticks inside walls on all maps.
+- **The watchdog measures the front, by walking distance.** It takes the closest opposing pair once a second and measures the ground distance between them. Straight-line distance between army centres flagged slow pursuits around walls as stalls: centres lag behind a chase because resting scouts and covering artillery hang back.
+- **When winning (ratio ≥ 1.5), wounded scouts join the attack.** Resting forever left artillery-only armies unable to catch fast survivors.
+
+**Tried and reverted:**
+- **"One squad, one route"** (units follow their squad's flow direction when theirs points elsewhere). It raised squads split > 30 m from 0.2 % to 2.9 % on `choke`, so splitting is rare without it.
+- **"Arrived and nobody's here → forget nearby sightings."** It never fired, because the bombard pause holds the army on the standoff line, 55 m short of the target.
+
+**Was a known issue:** about 0.75 % of `choke` matches stalled because the Commander thought in straight lines. Fixed below.
+
+### Walking distances in the Commander (`straightLines` switches them off)
+
+The bot builds a walking-distance field from its army centre each think. That's public map knowledge, the same as a player looking at the map. It uses it for **movement** questions:
+- **Spread / gathered:** squads on opposite sides of a wall are not together.
+- **Gather point:** the squad the others reach soonest, never a centre inside a wall.
+- **Stragglers.**
+- **The hold line,** only when the tuned straight point sits in or across a wall: more than 1.5× its straight distance + 10 m on foot. Then it walks the real path toward the enemy and stops at 55 m straight-line distance.
+
+**Contact stays straight-line on purpose:** weapons and sight ignore walls in this sim, so an enemy 30 m away across a wall really can shoot you.
+
+What it took. Each step was found by measuring; the switch's win rate shown is at the time:
+
+| Step | Problem found | Walking vs straight |
+|---|---|---|
+| First version | lanes: nearly every mirror stalled. 72 m formations straddled two lanes, so walking spread never said "gathered" and the army re-formed forever | 35–44 % |
+| **Formations stay on the target's side of walls** (sim, applies to humans too): a slot more than 2× its straight distance away on foot goes to the target point instead | lanes stalls gone | 43–47 % |
+| **Keep the straight hold line unless blocked:** tracing every time put the line a few metres inside enemy reach (4 m cells, 8-direction zig-zag) | the whole remaining loss | 49–51 % |
+| **An attack never drops back to "gather"** (goal memory; stragglers get `join` orders instead). A 1.5× spread tolerance came first and wasn't enough | funnelling through a gap stretches the army into a column; it stopped to regroup every 3–8 s with no contact. `choke` churn 17 % → 9 % goals under 2 s (straight: 10 %) | 50–51 % |
+| **Re-attacking within 10 s keeps the same attack:** the bombard wait doesn't restart | a contact flicker at the 50 m edge restarted the 10 s "bombard, then push" each time, so the push never went in | — |
+
+Net result: neutral win rate (it's about not looking stupid at walls), and **0 stalls in 1,600 mirror matches across all four maps**. The last two fixes, not walking distances themselves, ended the `choke` stalls. On `open` and `lanes` walking plays identically to straight lines (150/150 paired).
+
+Mirrors after this round, 400 seeds each:
+
+| Map | Result |
+|---|---|
+| open | 197/203 |
+| large | 197/203 |
+| lanes | 209/191 |
+| choke | 185/215 (46 %, about 1.5σ; float drift means `choke` can't run the exact-draw test, so watch it) |
+
+
+
+### Phase 2 start: capture zones and reinforcements (economy maps only)
+
+Decided 2026-12-01: zones give **reinforcements**; capture is **EaW-style**. Maps without zones keep the old elimination-only game, unchanged and still tested.
+
+- **Zones** (`MapDef.zones`, mirrored like rocks). Each side's home zone starts owned; the rest start neutral.
+  - Capture: **only infantry captures** (EaW; decided 2026-12-01). One side's infantry, with no enemy unit present, swings the zone at 1/`ZONE_CAPTURE_S` (8 s) per second, so neutral to owned takes 4 s and enemy to owned takes 8 s.
+  - Ground units of both sides present block it (vehicles included, aircraft not). Otherwise it drifts back to its owner.
+  - Ownership and progress are public.
+- **Economy** (public rules in `data.ts`):
+  - Income: 8 credits/s for a home zone, 4 for others. Starting credits: 600.
+  - Capacity: 8 squads per home zone, 3 per other zone.
+  - Economy maps start with `STARTER_ARMY` (6 squads).
+- **`reinforce` command** {typeId, zone}. It's a trust boundary, so the sim validates every condition: an owned zone, enough credits, capacity left, and no enemy within 30 m (EaW rule). Drops spread around the zone.
+- **A side is out** with no units **and** no zones.
+- **Watchdog progress** also counts a zone changing hands, and a side closing on its nearest unowned zone. Before that, an army marching on zones across a 480 m map counted as a stall.
+
+**Bot:**
+- **Production:** buys the type with the best counter value against its estimate of the enemy, minus 1.2× that type's share of its own army. At most 2 scout and 2 artillery squads. It saves up for its pick rather than settling for something cheaper, makes one call at a time, and calls in at the owned zone nearest its army. It keeps producing with no units on the field.
+- **Expansion:** up to 2 infantry **capture teams** (`noCaptureTeams` turns them off) take free zones near no remembered enemy army, other than the zone the army is heading for. Teams are sticky, aren't split off mid-fight, and always leave the army at least 2 infantry squads. An army with infantry advances zone by zone; one without heads for the enemy (it can't take zones). An attack with nothing in sight targets enemy zones. Production keeps at least 2 infantry squads, because a side can't win without taking zones.
+  - Measured: capture teams vs none, **90 %** (54/6 on `bastion`). Bastion mirror, 100 seeds: 53/46, 1 draw at the 20 min cap (an even war of attrition: zones swapping 4–5 each, both sides rebuilding to 14–20 squads), 0 stalls. Matches average about 7.5 min, since infantry walks at 4 m/s where warthogs drove at 12.
+- **Enemy estimate:** the enemy's starting roster, plus what it could have spent (its start credits plus income from zones it publicly holds), minus every kill in our kill feed. Purchases are spread over the mix of enemy types seen in the last 60 s (the starting roster until we've seen any), and the total is capped by the enemy's capacity. Our own unspent credits count toward our strength the same way. Measured: the estimated enemy squad count tracks the real one closely, for example 8.1 estimated vs 7 real.
+
+**Why the bot gives up on its estimate sometimes.** With reinforcements hidden, the two sides' strength ratios are no longer reciprocal. Two identical armies each rated themselves 0.37–0.87, and with no one attacking, matches stalled. Three player-like rules break that:
+- **A maxed army attacks** (at full capacity, waiting can't make it bigger) and doesn't retreat on paper odds.
+- **Patience lowers the commit ratio down to 0.8.** It used to stop at 1.0.
+- **A stand-off longer than 30 s becomes a probe.** It attacks for 20 s whatever the ratio, and only the real fight decides whether it pulls back (squads still auto-retreat at 25 % hp).
+
+**Estimate bugs fixed on the way:**
+- Kills were subtracted from the starting roster only, clamped at 0, so every kill of a reinforcement was lost and estimates only grew.
+- Purchases were spread over the *starting* mix forever, so both bots massed rocket infantry against vehicles nobody was building (11 of 12 buys were rockets).
+- Unspent credits made the bot feel weaker by the second while it saved for a pick.
+- The production diversity penalty went from 1.2 to 2.
+
+**Bugs found on the way:**
+- An army attacked the *average* of its remembered enemy groups, which can be empty ground. It now goes for the nearest group.
+- A search point counted as reached only when the army *centre* got within 20 m. A 27-squad formation's ranks stand behind the point, so it never did. Now any squad reaching it counts.
+- The army searched the map even though enemy zones were known. It now goes for those zones.
+- Drop positions came from the global squad count; they're now per side, so they stay mirrored.
+
+**Measured after this round:**
+
+| Check | Result |
+|---|---|
+| `bastion` mirror (100 seeds) | 52/48, 0 stalls, about 5 min per match |
+| open / lanes / large / choke mirrors (200 seeds each) | 100/100, 103/97, 103/97, 90/109; 1 stall on choke |
+| Flank vs no flank (open) | 82 % |
+| Goal memory vs none (open) | 50 % |
+| Jitter-free `bastion` | fights for the full 20 min without a winner (a perfect mirror with an economy cycles), no stall |
+
+**A/Bs on `bastion`** (paired, 60 matches each):
+
+| Full bot vs… | Result |
+|---|---|
+| no goal memory | **73 %** |
+| no flanking | 50 % |
+| direct routes (default here is safe, since the fortress blocks the line between bases) | 48 % |
+| no zone defence | 48 % |
+
+Goal memory matters most on the economy map. Flanking and routing are neutral here; flanking was 69–82 % on the elimination maps.
+
+**Zone defence** (`noDefend` turns it off): a zone of ours is raided when there are enemies in it, or when its public capture progress is swinging the enemy's way (EaW's "base under attack"). The bot sends counter-picked squads, nearest first, until they're 1.3× the raiders (2 fast squads if the raiders can't be seen), using at most half the main body. Assignments are sticky. It's active in about 6.5 % of thinks and **win-rate neutral**, like the flank guard; it stays in because it makes the bot visibly react to raids.
+
+**Map `bastion`** (480×400 m, original): a central fortress splits the field into a north lane and a south lane, and a river with two fords per side cuts off a deep southern site. Each side has 5 base sites: home, north expansion, deep south, and two contested forward sites beside the fortress. **Not included yet:** teleporters, garrisons, elevation.
+
+### Viewers
+
+- **2D (`:5173`):** zones (owner fill, capture-progress arc, HQ), credits and squads/capacity per side, and fog **All / Side 0 / Side 1** (`F`). A side's view hides enemies it can't see, so you watch exactly what that side's bot knows.
+- **3D (`client-three`, `:5174`):** three.js with map controls (`?focus=x,y,dist` or `?focus=army0,dist` to open on a spot or an army); `.glb` models scaled to their unit's in-sim size, facing the way they move. Team rings dim as health drops, and air flies at 12 m. Walls are boxes 8 m high. Zones are discs with capture arcs. Shots are lines, shells are dots, and the same fog switch applies. Artillery and anti-air have no models, so they use placeholder shapes. The ground is flat.
+- **Protocol:** init carries the zones; each snapshot carries zone states, economy per side, and both fog grids as base64 bitsets (about 2 KB per side on `bastion`).
+
+### RNG: seed parity skewed every A/B (fixed)
+
+mulberry32 on raw consecutive seeds gave correlated first outputs, so spawn jitter tracked seed parity: side 1 won 61 % of odd seeds and side 0 won 59 % of even ones. Overall mirror totals hid this because it averages out, but `ab.ts` swapped sides by parity, so **identical bots scored 40/60** and every earlier A/B number carried up to ±10 points of bias. Fixes:
+- seeds are hashed (murmur3 fmix32) before seeding;
+- `ab.ts` plays every seed both ways round, so side bias cancels by construction. Identical bots now score exactly 50 %.
+
+Earlier tables in this doc were measured before the fix; the re-measured numbers are in "Measured after the RNG fix".
+
+### Measured after the RNG fix (paired `ab.ts`, 400 matches each)
+
+| Full bot vs… | Open | Large | Choke | Lanes |
+|---|---|---|---|---|
+| no flanking | **75 %** | **70 %** | **69 %** | **74 %** |
+| other route mode | 67 % vs always-safe | 67 % vs always-safe | **74 %** vs always-direct | 64 % vs always-safe |
+| no goal memory (final) | 51 % | 50 % | 49 % | 48 % |
+| no guard | 50 % | | | |
+| mirror (200 seeds) | 99/101 | 99/101 | 97/103 | 102/98 |
+
+There were 0 stalls in the 800 mirror matches. Route mode is chosen by `terrainForcesRoutes`: safe routes when the straight line between the bases is blocked (only `choke` here), direct otherwise. A per-route "worth it" rule (dodge half the danger for ≤ 1.5× the length) lost on 3 of 4 maps. The terrain rule fits 4 maps; re-check it on new ones.
+
+Jitter-free mirrors on `choke` and `lanes` drift by about 0.1 mm of float noise around tick 1000–1300 and then snowball into a winner, so the exact-draw test covers only `open` and `large`.
+
+### Softer counters (2026-12-01)
+
+Player feedback: counters were too aggressive. Several were wipeouts, with the loser dealing 0–3 %. The causes, found with `scripts/triangle.ts` (cost-equal duels for every counter matchup, with overrides for tuning):
+- **Automatic kiting.** Any range edge became a perfect counter: Scorpions kept marines at 26 m and took 0 damage. **Removed**; a player can still kite by hand.
+- **Scorpions couldn't hit air at all.** Now `hitsAir`, at the normal vehicle-vs-air penalty.
+- **Uneven strength per credit (hp × dps per 300 cr):** the Scorpion was at 10,400 vs a marine's 4,320. In a fight, strength compounds, so on top of the multipliers counters became wipeouts. Line units are now about 6,000: marine hp 60 → 80, Scorpion cost 300 → 400, hornet hp 240 → 280.
+- **Scorpion shells one-shot marines and splashed the clump.** Same dps, but smaller, more frequent shells: cooldown 2.5 → 1.5 s, splash 3 → 1.5 m.
+- **Gentler multipliers:**
+  - class triangle ×1.5 / ×0.6 → **×1.25 / ×0.8**;
+  - anti-vehicle ×3 / ×0.3 vs infantry, taking 15 % from vehicles → **×2 / ×0.35, taking 60 %**;
+  - anti-air ×3 / ×0.3 vs ground, taking 50 % from air → **×1.8 / ×0.6, taking 70 %**.
+
+Shrinking the multipliers alone flipped the triangle (Scorpions beat hornets and rockets). Unit stats mattered more, so stats and multipliers were changed together.
+
+| Matchup (cost-equal) | Before: winner keeps / loser dealt | After |
+|---|---|---|
+| marine > hornet | 54 / 46 | 34 / 66 |
+| hornet > Scorpion | 100 / 0 | 39 / 61 |
+| Scorpion > marine | 100 / 0 | 83 / 17 |
+| rocket > Scorpion | 49 / 51 | 42 / 58 |
+| marine > rocket | 52 / 48 | 59 / 41 |
+| AA > hornet | 89 / 11 | 67 / 33 |
+| rocket > warthog | 97 / 3 | 85 / 15 |
+| warthog > marine | 86 / 14 | 64 / 36 |
+
+Every counter still points the right way; the triangle tests pass. Mirrors after the change: open 50/50, choke 48/52, `bastion` 105/95 (200 seeds), 0 stalls.
+
+**Same round:**
+- **Held zones keep their area in view:** 40 m for the owner, with nobody there (`ZONE_SIGHT`).
+- **The watchdog counts infantry capture progress.** A full enemy-to-own swing takes 16 s.
+- **An army heading for a zone it doesn't own sends its infantry straight to the centre.** Formations had left the infantry at the edge with the vehicles in the middle, so the capture crawled.
+- **Readability:** rocket troopers carry a visible launcher in 3D and an "R" in 2D, and hovering over a unit shows its name and what it beats or loses to.
+
+### Playing a side (human controls)
+
+**Server** (`packages/server`):
+- Each connection is a spectator or controls a side (`join` {side}). The last one to join a side takes it over. While a human holds a side, its bot doesn't think; it resumes when they leave or disconnect.
+- Human commands (`command` {cmd}) are **forced to the sender's own side**, applied on the next tick with no reaction delay (a person's is real), and validated by the sim exactly like a bot's.
+- **Each connection gets only what its role may see.** A player's snapshot has no enemy units outside their side's fog, no enemy squad orders, enemy credits or fog, and no bot intents at all (their own bot is off, and the enemy's plans are private). That's the same information a bot gets. Spectators see everything.
+- `difficulty` {side, level} switches a bot side between easy, normal and hard mid-match.
+
+**3D client** (the playing view):
+- **Play as:** Spectate / Side 0 / Side 1, plus a difficulty picker per bot side.
+- **Selection:** left-click a squad, drag a box, Shift adds, Esc clears.
+- **Orders:** right-click ground to move, right-click an enemy to attack that squad; A then left-click to attack-move.
+- **Hotkeys:** H hold, R retreat, D deploy/pack artillery.
+- **Buy bar:** calls in at your owned zone nearest the camera's focus, greyed out when you can't afford it or are at capacity.
+- **Feedback:** order pings on the ground, and selected squads get white rings.
+- **Camera:** W/S/arrows pan (A and D are orders while playing), Q/E rotate, wheel zooms, middle-drag pans.
+- **Fog:** a player always sees their own side's fog.
+- **Not yet:** control groups, stance buttons, a minimap, hotkeys for buying.
+
+**Checks:**
+- A unit test: a player's snapshot hides unseen enemies, enemy credits and enemy fog.
+- `scripts/playcheck.ts`: an end-to-end scripted player over the real WebSocket. Run it on its own port (`PORT=8790` for both the server and the script). Don't point it at a game you're playing.
+- The mouse and keyboard controls haven't been exercised by a person yet.
+
+### Artillery lockdown (decided 2026-12-01)
+
+Artillery (`deployTime: 3`) must **deploy** (lock down) before it can fire and can't move while deployed, so a player can pick its targets without it wandering off.
+- **`deploy` command** {deploy: true | false}. Deploying takes 3 s and stops the squad where it stands; packing up takes 3 s.
+- **Attack orders on a deployed squad only pick its target.** It never moves.
+- **Any move, attack-move or retreat order packs it up first** (including the automatic low-hp retreat), then it moves. There's no extra click, but the 3 s still apply.
+- **While mobile it can't fire,** and its squad doesn't chase targets (it would walk into the enemy unable to shoot).
+- **While deployed or switching it can't move:** no kiting, no backing off from its 15 m minimum range, and nothing can push it. That's the counterplay: get close and it's stuck.
+- **The 1 s wind-up still applies** after deploying.
+- **Bot:** deploys any artillery squad with a real, visible, hittable target in range (the side's vision, so the army and scouts spot for it). While targets stay in range, it drops that squad from group move orders, so formation drift doesn't pack it up. Deploying "in anticipation" of a remembered enemy fired no extra shots and left deployed artillery stranded out of range in end-games, so it was removed.
+- **Viewers:** the 2D label shows ▼ when deployed and … while deploying or packing. In 3D, the placeholder barrel lies flat when mobile and is raised when deployed.
+
+**Measured (normal mirror, open, 30 seeds):** about 2.9 shots per gun per match (10.8 before lockdown). Artillery is mobile 70 % of the time, deployed and firing about 20 %, and switching about 13 %. Bot artillery is much weaker now (a placement game it plays simply); `deployTime` is the knob. Mirrors stay fair: open 100/100 (200 seeds), choke 51/49, bastion 24/26, 0 stalls.
+
+**Test change:** the "jitter-free mirror ends in an exact draw" test became "stays mirrored within 5 cm for the first 1500 ticks" on all four maps. Since lockdown, float noise on `open` snowballs into a winner after about tick 2200 (the loose check confirmed no logic asymmetry before that), so the exact draw was too brittle. Every real asymmetry found so far broke the mirror within the first minute.
+
+### Mirror fairness (the exact-draw test)
+
+`scripts/mirror.ts` runs a match with zero spawn jitter and reports the first tick where side 1 stops being side 0's exact reflection. It compares positions, hp, targets, cooldowns, wind-ups, squad orders and engage targets. The tests require such a match to end in an **exact draw** on both maps. It found four asymmetries that win rates only hinted at:
+- **Flank side ties went to "sign +1".** Because the armies face opposite ways, that's opposite map sides. Ties now go toward +y. This one caused a 133/67 split.
+- **Cell lookups on exact cell edges.** A point at x = 264 mirrors into the wrong column. `colOf` now rounds edges toward the map centre, and `nearestOpen` breaks ties toward the centre line.
+- **A\* tie-breaks** followed scan order. Ties now go toward the centre line, then the lower row.
+- **One-pass squad update.** Side 0's attack orders read side 1's squad centres from the previous tick. Squad updates now run in two passes.
+
+**Search mode:** a 30 m ring around the spot where the enemy was expected first, then the map grid nearest-first. A fixed corner-first sweep walked an army away from an enemy hiding 27 m off.
+
+**Earlier search notes:** an army that reaches its target (usually the enemy spawn) without finding anyone sweeps 6 map points. Search mode stays on until something is seen; without that, it flip-flopped at the 20 m edge and stalled an end-game.
+
+Measured (normal bots, sides swapped):
+
+| Matchup | Result |
+|---|---|
+| Flank vs no flank | **79 %** (157/43) |
+| Speed-first vs counter-first flank picking | 80 % |
+| Guard vs no guard | 49–52 % (no effect) |
+| Normal vs easy (easy doesn't flank) | 78/22 |
+| Mirror, 600 seeds each | open 289/311, large 321/279 (exact-draw test passes on both), 0 stalls in 1,200 |
+| Mirror, 400 seeds | 201/199 before the anvil change, 104/96 after it; 0 stalls |
+
+## Match end
+
+Elimination. A **watchdog** flags *stalled* after 60 s game time with no damage and no closing of the gap between armies. Batch runs end the match as `stalled` (a test failure, logged with each Commander's goal). Live matches only log it. The watchdog never forces an attack.
+
+## Judging success
+
+Mostly by watching (2D debug view, speed controls, AI-intent overlay), backed by numbers: mirror win rate ≈ 50 %, zero stalls, each counter wins its matchup in 1-v-1 tests.
+
+## Fairness lessons from step 2 (each one was a measured bias or stall)
+
+- **Phased tick.** Every unit aims, fires and picks a velocity from one snapshot, then all units move. In-place updates gave whichever side moved second the first shot.
+- **Mirrored line-ups.** A group formation's lateral axis always points to +y, so both sides' line-ups mirror the way the map does. Before this, side 0's marines faced side 1's hornets in every match.
+- **Symmetric scout routes**, indexed per side rather than by global squad id.
+- **Group speed.** Squads ordered together move at the slowest one's speed until they reach their slots. Without it the army trickled in by speed class, and whoever attacked first lost.
+- **Target hysteresis.** A current target stays valid 2 m past max range. Otherwise units flicker at the range edge and never finish a wind-up.
+- **Kiting** only with a range edge of at least 1.6×. Smaller edges let a faster unit run from its own counter forever.
+- **Strength estimate.** A bot knows the enemy's starting roster (EaW shows it before battle) minus its own kill feed. Both sides' estimates are health-blind, so the two commanders' ratios are reciprocal and one of them can commit. Health-aware, fog-only estimates made both sides think they were losing, and they stared at each other.
+- **Commit hysteresis.** Once attacking, a bot stays committed until its ratio falls below the retreat ratio. Without it, an attack lasted one think.
+- **Spawn and walls.** Spawns stay inside the map, and a unit inside a blocked cell may walk out. Units stuck off-map were the main end-game stall.
+
+Baseline (normal vs normal, open field, 100 seeds): 53/47, 0 stalls, about 94 s per match. 504 units per side runs at about 4.6 ms per tick (11× real time).
+
+## Lessons from other projects (read 2026-11-30)
+
+**[EaW Browser Edition](https://github.com/Glenn332/Empire-At-War-Browser-Edition)** is a plain-JS reimplementation that runs EaW's original AI goals and Lua plans. Worth borrowing:
+- **Threat grid plus zone-graph A\* with a threat cost.** Routes avoid danger, each goal has a threat tolerance, and a flank can take a safe route while the pin takes the direct one. This is the missing piece for our flanks and guards.
+- **Goal × target desire scoring, spread over ticks.** Running goals get a bonus (no flip-flopping) and failed ones get penalties.
+- **Picking units for a plan:** by counter match against the enemy *at the target*, with no type over half the group.
+- **Target stickiness by time to kill**, plus a per-cell "last seen" grid that drives scouting.
+- **Population cap from held reinforcement points**, and capture that is blocked by any enemy and decays back. This is input for phase 2.
+- **Formation speed matching** (we have it) and destination spots limited by route length.
+
+**What to avoid from it:**
+- Its AI reads every enemy unit regardless of fog, so its threat grids and force sums are omniscient.
+- Difficulty is stat buffs (damage, health, income), cash drops when losing, and map reveals.
+- Its goal loop has a wall-clock deadline (`performance.now()`), which breaks determinism. Budget by ticks only.
+
+**[browserrts.com](https://browserrts.com/)** (TA/SupCom-like; tech not published):
+- Weapon layers (surface, air, naval) as hit filters. We have `hitsAir` and `hitsGround`.
+- A radar-blip tier: you know something is there but not what. A fair middle ground between fog and vision.
+- Line formations sort longer-range units behind shorter-range ones.
+- Each difficulty is labelled honestly: "Expert = honest ceiling, no cheating", while "Supreme" gets an economy bonus.
+
+## Running
+
+```
+pnpm install
+pnpm dev          # server ws://localhost:8787 + 2D view http://localhost:5173
+pnpm test         # sim tests: counter duels, determinism, 30-match side-bias guard
+node scripts/batch.ts 100   # mirror batch: win split, stalls, avg length
+node scripts/mirror.ts      # first tick where the two sides stop being exact mirrors (MAP=large for the big map)
+node scripts/ab.ts 200 "threatRoute" "-"   # A/B two bot configs (flags from BotConfig)
+node scripts/bench.ts       # ~500/side perf
+```
+
+Viewer keys: Space pauses, I toggles the intent overlay. Matches auto-restart with the next seed 5 s after they end.
+
+## Packages
+
+`sim` (pure core) · `server` (Node + WebSocket, default map `bastion`, `MAP=` to change) · `client-2d` (canvas view, :5173) · `client-three` (three.js view, :5174) · `scripts/` (batch, A/B, mirror, probes).
+
+## Build order
+
+1. Docs + models ✔
+2. `sim` + 2D view + one bot, mirror on open field ✔ — **stop and watch**
+3. `cli` batch runner + match report + watchdog reporting ✔ (scripts/batch.ts, ab.ts, mirror.ts, watchdog in the sim)
+4. three.js renderer ✔ (client-three)
+5. Human controls ✔ (3D view; see "Playing a side")
+6. Chokepoint and lanes maps ✔ (+ large, + bastion with the economy)
+
+**Later:** phase 2 economy (capture points, income, reinforcement points, pop cap) — its own grilling session. Then build pads, elevation/cover, UNSC vs Covenant, space.
+
+**Later: bot personalities tuned against a human** (after human controls). Plan:
+1. **Personality = seeded variation of `BotConfig`** (commit/retreat ratios, patience, flank timing and side, scout aggression), fixed per match, so replays stay deterministic but the bot isn't the same opponent every game.
+2. **Self-play first** (`ab.ts`) to find a pool of personalities that are each within a few % of `normal`: different styles, equal strength.
+3. **Then tune against the human, across matches only:** record seed + command log + result + a quick "felt fair / cheesy / dumb" rating after each game, and keep or vary personalities by result and rating (a simple bandit or evolutionary search; no neural nets needed at these sample sizes).
+4. **Fairness:** bots only ever adjust parameters between matches. Mid-match they still get only their own `SideView`, like a human who learns an opponent's habits.

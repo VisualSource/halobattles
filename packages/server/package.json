@@ -1,0 +1,7 @@
+{
+  "name": "@rts/server",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "node --watch src/main.ts" },
+  "dependencies": { "@rts/sim": "workspace:*", "ws": "^8.18.3" }
+}

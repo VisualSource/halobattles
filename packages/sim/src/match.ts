@@ -1,0 +1,58 @@
+import { Commander, type BotConfig } from './ai/commander.ts';
+import { DEFAULT_ARMY, STARTER_ARMY, TICK_HZ } from './data.ts';
+import { MAPS } from './map.ts';
+import { createWorld, stateHash, step, type World } from './sim.ts';
+import type { ArmySpec, Command } from './types.ts';
+import { buildView } from './view.ts';
+
+export interface MatchSetup {
+  seed: number;
+  map?: string;
+  armies?: [ArmySpec[], ArmySpec[]];
+  bots: [BotConfig, BotConfig];
+  jitter?: number; // spawn jitter in m; 0 = perfectly mirrored start
+}
+
+/** human[side] = a person controls that side: its bot doesn't think (the person's commands come in as `extra`). */
+export interface Match { world: World; bots: [Commander, Commander]; human: [boolean, boolean] }
+
+export function createMatch(o: MatchSetup): Match {
+  const mapFn = MAPS[o.map ?? 'open'];
+  if (!mapFn) throw new Error(`unknown map ${o.map}`);
+  return {
+    world: (() => { const map = mapFn(), army = map.zones.length ? STARTER_ARMY : DEFAULT_ARMY; return createWorld({ map, seed: o.seed, armies: o.armies ?? [army, army], jitter: o.jitter }); })(),
+    bots: [new Commander(0, o.bots[0]), new Commander(1, o.bots[1])],
+    human: [false, false],
+  };
+}
+
+/** One tick: bots that are due think on the same view tick, then the sim steps. */
+export function tickMatch(m: Match, extra: Command[] = []): void {
+  const w = m.world, cmds = [...extra];
+  for (const b of m.bots) if (!m.human[b.side] && b.shouldThink(w.tick)) cmds.push(...b.think(buildView(w, b.side)));
+  step(w, cmds);
+}
+
+export interface MatchResult {
+  seed: number;
+  winner: 0 | 1 | -1 | null; // null = stalled / timed out
+  stalled: boolean;
+  seconds: number;
+  hash: number;
+  survivors: [number, number];
+  damage: [number, number];
+  goals: [string, string];
+  log: string[];
+}
+
+export function runMatch(o: MatchSetup, maxSeconds = 20 * 60): MatchResult {
+  const m = createMatch(o), w = m.world;
+  while (w.winner === null && !w.stalled && w.tick < maxSeconds * TICK_HZ) tickMatch(m);
+  const surv: [number, number] = [0, 0];
+  for (const u of w.units) if (u.alive) surv[u.side]++;
+  return {
+    seed: o.seed, winner: w.winner, stalled: w.stalled, seconds: w.tick / TICK_HZ, hash: stateHash(w),
+    survivors: surv, damage: [Math.round(w.damageDealt[0]), Math.round(w.damageDealt[1])],
+    goals: [m.bots[0].goal, m.bots[1].goal], log: w.log,
+  };
+}

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>RTS Testbed 3D</title>
+    <style>
+      :root { color-scheme: dark; --panel: #1b2027cc; --text: #d8dee6; --muted: #8a94a3; --a: #4ea1ff; --b: #ff6a5c; }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; height: 100%; background: #0d1014; color: var(--text); font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+      canvas { display: block; }
+      aside { position: fixed; top: 10px; right: 10px; width: 290px; background: var(--panel); padding: 10px 12px; border-radius: 6px; display: flex; flex-direction: column; gap: 8px; }
+      h1 { font-size: 14px; margin: 0; }
+      .row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+      button { background: #2a313b; color: var(--text); border: 1px solid #3a434f; border-radius: 4px; padding: 3px 7px; cursor: pointer; font: inherit; }
+      button.on { background: #3d5a80; border-color: #5b84b8; }
+      .side { border-left: 3px solid; padding-left: 8px; }
+      .s0 { border-color: var(--a); } .s1 { border-color: var(--b); }
+      .muted { color: var(--muted); font-size: 12px; }
+      .banner { font-weight: 600; }
+      select { background: #2a313b; color: var(--text); border: 1px solid #3a434f; border-radius: 4px; font: inherit; }
+      #box { position: fixed; border: 1px solid #9fd0ff; background: #9fd0ff22; pointer-events: none; display: none; }
+      #buy { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); background: var(--panel); padding: 8px; border-radius: 6px; display: none; gap: 4px; }
+      #buy button { display: flex; flex-direction: column; align-items: center; min-width: 74px; }
+      #buy button:disabled { opacity: 0.4; cursor: default; }
+      #mode { position: fixed; left: 10px; bottom: 10px; background: var(--panel); padding: 6px 10px; border-radius: 6px; display: none; }
+    </style>
+  </head>
+  <body>
+    <aside>
+      <h1>RTS Testbed 3D <span class="muted" id="seed"></span></h1>
+      <div id="status" class="banner"></div>
+      <div class="row" id="speeds"></div>
+      <div class="row">
+        <button id="pause">Pause</button>
+        <button id="restart">Replay seed</button>
+        <button id="next">Next seed</button>
+      </div>
+      <div class="row">Play as:
+        <button data-join="-1" class="on">Spectate</button>
+        <button data-join="0">Side 0</button>
+        <button data-join="1">Side 1</button>
+      </div>
+      <div class="row">Bots: 0 <select data-diff="0"><option>easy</option><option selected>normal</option><option>hard</option></select>
+        1 <select data-diff="1"><option>easy</option><option selected>normal</option><option>hard</option></select></div>
+      <div class="row" id="fogrow">Fog (F):
+        <button data-fog="-1" class="on">All</button>
+        <button data-fog="0">Side 0</button>
+        <button data-fog="1">Side 1</button>
+      </div>
+      <div class="side s0" id="side0"></div>
+      <div class="side s1" id="side1"></div>
+      <div class="muted" id="help">Drag: pan · right-drag: rotate · wheel: zoom · Space: pause · ring under a unit = team (dimmer = hurt)</div>
+    </aside>
+    <div id="box"></div>
+    <div id="buy"></div>
+    <div id="mode"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
