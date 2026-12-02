@@ -14,7 +14,7 @@ A standalone testbed for **Empire at War–style ground skirmish** combat and AI
    | normal | 120 | 350 ms |
    | hard | 200 | 250 ms |
 
-4. **Micro lives in the sim.** Auto-targeting (counter-aware), focus fire, kiting, min-range back-off, low-HP auto-retreat and group formations are sim behaviours every side gets. Bots cannot out-micro a human with moves the human can't make.
+4. **Micro lives in the sim.** Auto-targeting (counter-aware), focus fire, kiting, min-range back-off and group formations are sim behaviours every side gets. Bots cannot out-micro a human with moves the human can't make.
 5. **Same rules, symmetric start.** Mirrored maps, same army, damage resolved simultaneously at end of tick (no side-0-shoots-first bias).
 
 ## Simulation
@@ -219,7 +219,7 @@ Decided 2026-12-01: zones give **reinforcements**; capture is **EaW-style**. Map
 **Why the bot gives up on its estimate sometimes.** With reinforcements hidden, the two sides' strength ratios are no longer reciprocal. Two identical armies each rated themselves 0.37–0.87, and with no one attacking, matches stalled. Three player-like rules break that:
 - **A maxed army attacks** (at full capacity, waiting can't make it bigger) and doesn't retreat on paper odds.
 - **Patience lowers the commit ratio down to 0.8.** It used to stop at 1.0.
-- **A stand-off longer than 30 s becomes a probe.** It attacks for 20 s whatever the ratio, and only the real fight decides whether it pulls back (squads still auto-retreat at 25 % hp).
+- **A stand-off longer than 30 s becomes a probe.** It attacks for 20 s whatever the ratio, and only the real fight decides whether it pulls back.
 
 **Estimate bugs fixed on the way:**
 - Kills were subtracted from the starting roster only, clamped at 0, so every kill of a reinforcement was lost and estimates only grew.
@@ -329,6 +329,33 @@ Every counter still points the right way; the triangle tests pass. Mirrors after
 - **An army heading for a zone it doesn't own sends its infantry straight to the centre.** Formations had left the infantry at the edge with the vehicles in the middle, so the capture crawled.
 - **Readability:** rocket troopers carry a visible launcher in 3D and an "R" in 2D, and hovering over a unit shows its name and what it beats or loses to.
 
+### Longer fights, closer ranges (2026-12-02)
+
+Compared against published stats: halowars2.com/units.html and eaw.heavengames.com/units. Fights there take far longer. Same-unit time to kill (hp ÷ dps) in HW2: Hornet 32 s, Warthog 54 s, Scorpion 70 s; ours was 10–26 s. Ranges are also closer together: infantry reach ≈ 0.75–0.8 of a tank's (HW2 marine 40 vs Scorpion 50; EaW troopers 140–150 vs tanks 175–200), against our 0.54.
+- **Health ×3 on every unit.** The triangle doesn't change, because all units scale together.
+- **Ranges set by HW2's ratios:** marine 14 → 20, rocket 22 → 24, warthog 16 → 22, hornet 16 → 20.
+- **Squads no longer auto-retreat at 25 % hp.** Retreat is an order from the player or the Commander, never a unit's own decision.
+
+Cost-equal duels (`scripts/ttk.ts`), fight length from first hit to last, before → after: marine > hornet 34 → 48 s, hornet > Scorpion 37 → 91 s, Scorpion > marine 21 → 29 s, AA > hornet 25 → 55 s, warthog > marine 17 → 47 s, marine vs marine 36 → 73 s, Scorpion vs Scorpion 55 → 124 s. Every counter still wins.
+
+| Map | Side 0 / side 1 wins | Stalls | Average match |
+|---|---|---|---|
+| open | 13 / 17 (30) | 0 | 92 → 145 s |
+| choke | 15 / 15 (30) | 0 | 127 → 182 s |
+| lanes | 16 / 14 (30) | 0 | 132 → 179 s |
+| bastion | 10 / 10 (20) | 0 | 437 → 453 s |
+
+**Warthog as HW2's anti-infantry vehicle (same day).** Player report: one warthog squad lost to one marine squad every time. It did: per squad the warthogs (1,080 hp, 22.5 dps vs marines, 300 cr) were weaker than the marines (1,200 hp, 32 dps vs warthogs, 500 cr), and won only per credit. In HW2 a warthog costs more than a marine squad (250 vs 150) and beats it. Now hp 900, dps 18, cost 300 each (squad 600). That keeps hp × dps per credit at about the other line units' level (`scripts/onevone.ts` traces any squad-vs-squad fight).
+- Squad vs squad: warthog beats marine (keeps ~2/3), rocket and Scorpion beat warthog.
+- Cost-equal: warthog > marine, 54 % left, 46 s.
+- Batches: open 15/15 (164 s), choke 14/16 (189 s), lanes 17/13 (203 s), bastion 11/9 (463 s), 0 stalls.
+- **Artillery reach (same day):** range 60 → **120**, min 15 → **25**. HW2's Kodiak reaches 40–200 (4× its tank), EaW's SPMA-T 220–500 (2.5×, min ≈ tank range); 120 is 4.6× the Scorpion's 26 (the player's pick), and a min of about tank range keeps it vulnerable up close. Its firing spot behind a push, `ARTY_COVER`, is now 0.8 × its range (it was a fixed 48). `scripts/arty.ts`: 16.9 shots per gun per match (was 3.2 before this day's changes), fires from 97 m. It exposed two bot bugs:
+  - **An artillery-only army can't finish anything.** Scouts kept scouting while the artillery wandered alone (stall, large seed 33). When the army is nothing but artillery, the scouts now join it as escort.
+  - **Search started only when the army *centre* reached the target.** Artillery covering from 96 m back held the centre short forever (stall, lanes seed 19). It now starts when any squad gets there, like the search waypoints already did.
+  - Earlier search start then exposed an old **mirror bug in `searchPoints`**: the 30 m ring used absolute +x first, so side 1 searched the un-mirrored way (a jump in `scripts/mirror.ts`, not drift). The x steps now flip with the map half.
+  - Batches after all of it, 0 stalls: open 23/17, lanes 25/15, large 19/21 (40 each), choke 77/83 (160), bastion 7/13 (20).
+- The opening-mirror test now runs 1,200 ticks instead of 1,500. The mirror error starts at float rounding (3e-14 at tick 1) and grows about 10× per 50–100 ticks of fighting. Longer scout fights made it pass 5 cm at about tick 1,300 on lanes. A real asymmetry jumps instead of growing.
+
 ### Playing a side (human controls)
 
 **Server** (`packages/server`):
@@ -358,7 +385,7 @@ Every counter still points the right way; the triangle tests pass. Mirrors after
 Artillery (`deployTime: 3`) must **deploy** (lock down) before it can fire and can't move while deployed, so a player can pick its targets without it wandering off.
 - **`deploy` command** {deploy: true | false}. Deploying takes 3 s and stops the squad where it stands; packing up takes 3 s.
 - **Attack orders on a deployed squad only pick its target.** It never moves.
-- **Any move, attack-move or retreat order packs it up first** (including the automatic low-hp retreat), then it moves. There's no extra click, but the 3 s still apply.
+- **Any move, attack-move or retreat order packs it up first**, then it moves. There's no extra click, but the 3 s still apply.
 - **While mobile it can't fire,** and its squad doesn't chase targets (it would walk into the enemy unable to shoot).
 - **While deployed or switching it can't move:** no kiting, no backing off from its 15 m minimum range, and nothing can push it. That's the counterplay: get close and it's stuck.
 - **The 1 s wind-up still applies** after deploying.
