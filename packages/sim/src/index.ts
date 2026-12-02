@@ -7,3 +7,4 @@ export * from './view.ts';
 export * from './match.ts';
 export * from './protocol.ts';
 export * from './ai/commander.ts';
+export * from './report.ts';

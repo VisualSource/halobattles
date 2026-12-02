@@ -25,6 +25,10 @@
       #buy button:disabled { opacity: 0.4; cursor: default; }
       #spawn { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); background: var(--panel); padding: 8px; border-radius: 6px; display: none; gap: 4px; align-items: center; }
       #spawn button.on { background: #3d5a80; border-color: #5b84b8; }
+      #report { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(760px, calc(100vw - 32px)); max-height: calc(100vh - 80px); background: #12161ccc; backdrop-filter: blur(4px); border: 1px solid #3a434f; border-radius: 8px; padding: 12px; display: none; flex-direction: column; gap: 8px; }
+      #report pre { margin: 0; overflow: auto; font: 12px/1.35 ui-monospace, Consolas, monospace; white-space: pre; }
+      #report .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+      #report input { flex: 1; min-width: 160px; background: #2a313b; color: var(--text); border: 1px solid #3a434f; border-radius: 4px; padding: 3px 6px; font: inherit; }
       #mode { position: fixed; left: 10px; bottom: 10px; background: var(--panel); padding: 6px 10px; border-radius: 6px; display: none; }
     </style>
   </head>
@@ -59,6 +63,11 @@
     <div id="buy"></div>
     <div id="spawn"></div>
     <div id="mode"></div>
+    <div id="report">
+      <pre id="reporttext"></pre>
+      <div class="row"><span class="muted">How did it feel?</span><button data-v="fair">Fair</button><button data-v="cheesy">Cheesy</button><button data-v="dumb">Dumb</button>
+        <input id="reportnote" placeholder="optional note (what felt off?)" maxlength="500" /><button id="reportclose">Close</button></div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

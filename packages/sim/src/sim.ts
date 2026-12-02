@@ -26,6 +26,8 @@ export interface World {
   minGap: number;
   minZoneGap: [number, number]; // per side: closest walking distance yet to a zone it doesn't own
   damageDealt: [number, number];
+  dealtBy: [Record<string, number>, Record<string, number>]; // [side][attacker type] damage aimed, overkill included (battle report)
+  takenBy: [Record<string, number>, Record<string, number>]; // [side][unit type] damage taken (battle report)
   roster: [Record<string, number>, Record<string, number>]; // starting units per type: public pre-battle info
   kills: [Record<string, number>, Record<string, number>]; // [side] = enemy units that side killed (its kill feed)
   zones: Zone[];
@@ -43,7 +45,7 @@ export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[],
     pending: [], commandLog: [], shots: [],
     fog: [new Uint8Array(m.cols * m.rows), new Uint8Array(m.cols * m.rows)],
     hash: new SpatialHash(m.width, m.height), flow: new FlowCache(m),
-    winner: null, stalled: false, lastProgress: 0, minGap: Infinity, minZoneGap: [Infinity, Infinity], damageDealt: [0, 0], log: [],
+    winner: null, stalled: false, lastProgress: 0, minGap: Infinity, minZoneGap: [Infinity, Infinity], damageDealt: [0, 0], dealtBy: [{}, {}], takenBy: [{}, {}], log: [],
     roster: [{}, {}], kills: [{}, {}],
     zones: m.zones.map((z) => ({ ...z, owner: z.home ?? -1, progress: z.home === 0 ? 1 : z.home === 1 ? -1 : 0 })),
     credits: [START_CREDITS, START_CREDITS],
@@ -232,6 +234,7 @@ export function step(w: World, cmds: Command[] = []): void {
     const d = Math.min(u.hp, dmg[u.id]);
     u.hp -= d;
     w.damageDealt[1 - u.side] += d;
+    w.takenBy[u.side][u.type.id] = (w.takenBy[u.side][u.type.id] ?? 0) + d;
     total += d;
     if (u.hp <= 0) {
       u.alive = false;
@@ -308,7 +311,11 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
   const locked = t.deployTime > 0 && s.deploy !== 'mobile'; // deployed, deploying or packing: can't move
   const armed = !t.deployTime || s.deploy === 'deployed'; // must be deployed to fire
   const fireAllowed = armed && s.stance !== 'holdFire' && ((o.kind !== 'retreat' && o.kind !== 'move') || t.fireOnMove);
-  const { target, tooClose } = fireAllowed ? pickTarget(w, u, s) : NO_TARGET;
+  // mobile artillery can't fire but still backs off from enemies inside its minimum range: without that it walked into
+  // them, never had a target far enough to deploy for, and two of them stood on each other forever (open seed 23)
+  const backOff = !fireAllowed && t.minRange > 0 && !locked && s.stance !== 'holdFire' && (o.kind === 'attack' || o.kind === 'attackMove' || o.kind === 'none');
+  const picked = fireAllowed || backOff ? pickTarget(w, u, s) : NO_TARGET;
+  const target = fireAllowed ? picked.target : null, tooClose = picked.tooClose;
   u.target = target ? target.id : -1;
 
   let moved = false;
@@ -345,7 +352,9 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
         w.shots.push({ x1: u.x, y1: u.y, x2: target.x, y2: target.y, side: u.side, fx: 1, r: t.splash });
       }
       else {
-        dmg[target.id] += shotDamage(t, target.type);
+        const hit = shotDamage(t, target.type);
+        dmg[target.id] += hit;
+        w.dealtBy[u.side][t.id] = (w.dealtBy[u.side][t.id] ?? 0) + hit;
         w.shots.push({ x1: u.x, y1: u.y, x2: target.x, y2: target.y, side: u.side });
       }
     }
@@ -459,7 +468,9 @@ function updateProjectiles(w: World, dmg: Float64Array): void {
     w.shots.push({ x1: p.tx, y1: p.ty, x2: p.tx, y2: p.ty, side: p.side, fx: 2, r });
     w.hash.query(p.tx, p.ty, r, (e, d2) => {
       if (e.side === p.side || !canHit(p.type, e.type)) return;
-      dmg[e.id] += shotDamage(p.type, e.type) * (1 - 0.5 * Math.sqrt(d2) / r);
+      const hit = shotDamage(p.type, e.type) * (1 - 0.5 * Math.sqrt(d2) / r);
+      dmg[e.id] += hit;
+      w.dealtBy[p.side][p.type.id] = (w.dealtBy[p.side][p.type.id] ?? 0) + hit;
     });
     return false;
   });

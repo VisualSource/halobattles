@@ -419,6 +419,41 @@ Measured (normal bots, sides swapped):
 | Mirror, 600 seeds each | open 289/311, large 321/279 (exact-draw test passes on both), 0 stalls in 1,200 |
 | Mirror, 400 seeds | 201/199 before the anvil change, 104/96 after it; 0 stalls |
 
+### Battle reports and a bot that doesn't give up (2026-12-02)
+
+**Battle report** (`src/report.ts`). A `Recorder` watches a match from outside (read-only, so determinism is untouched) and writes a `BattleReport`:
+- each bot's goal changes, with its ratio estimate next to the true ratio ("misjudged" when they differ by 1.5×);
+- buys, losses, value lost, damage dealt and taken by unit type (the sim now keeps `dealtBy` / `takenBy` per type);
+- time per goal, time parked at the HQ, zone timeline, the worst 10 s windows;
+- back-and-forth orders (a squad sent A → B → A within 30 s, A and B at least 20 m apart);
+- the full command log (seed + map + commands = exact replay), and the player's rating.
+
+The live server saves one per finished match to `reports/` (git-ignored) and sends its summary to the viewers. The 3D view shows it with Fair / Cheesy / Dumb and a note; the rating goes back into the file (only the last report, by id, so a client never names a file). `node scripts/report.ts <seed> [map]` does the same for a bot-vs-bot match; `scripts/reportcheck.ts` checks the live path.
+
+**Player report: a losing side gives up (retreats to its HQ and stands there).** Bastion seed 1: side 0 retreated at ratio 0.5 and stayed in "retreat" for 4 minutes while its army bled out. Two changes:
+- **Fights are judged locally too.** In contact the bot retreats only if both its whole-army estimate *and* the local fight (enemy army seen in the last 10 s within 80 m of the contact) say it's losing. Before, a side that fell behind overall ran from every fight, even ones it was winning.
+- **Last stand.** In contact within 60 m of its own HQ it fights; retreating there leads nowhere.
+- *Tried and dropped:* **pick-offs** (attacking an isolated enemy group it clearly beats, while not attacking the whole army). They lost 36 % on lanes and 41 % on choke, because the "isolated" group was usually next to army it couldn't see. Limited to groups at zones, they changed nothing on bastion.
+
+| A/B vs the old bot (each seed both ways round) | New bot wins |
+|---|---|
+| bastion (30 seeds) | 60 % |
+| large | 57 % |
+| choke | 54 % |
+| open | 52 % |
+| lanes | 50 % |
+
+Seed 1 now: the losing side fights for 11:37 instead of 7:21, and spends 0:50 in retreat instead of about 4 min.
+
+**Player report: marines walk back and forth between two zones** (Bastion seed 1). A capture team couldn't take the zone the army was heading for. The army heads for the *nearest* untaken zone, and two zones at almost equal distance swapped places every few seconds as it moved, kicking the team off its zone each time. Zones that already have a team are now skipped when the army picks. The report's back-and-forth count for that match dropped from 216 to 47; capture flips went from 87 to 7.
+
+**Mobile artillery backs off from enemies inside its minimum range** (sim micro, same for everyone). It used to skip target picking while mobile, so it walked into enemies and never had a target far enough away to deploy for. Two last artillery squads stood on each other forever (open seed 23).
+
+**Seen in reports, not fixed yet:**
+- Both bots buy mostly rocket troopers (about 20 of 35 buys) against mostly infantry.
+- The enemy estimate runs pessimistic (thinks 0.2 when it's 0.6).
+- Both sides "gather" for the first 1.5–2 minutes on bastion.
+
 ## Match end
 
 Elimination. A **watchdog** flags *stalled* after 60 s game time with no damage and no closing of the gap between armies. Batch runs end the match as `stalled` (a test failure, logged with each Commander's goal). Live matches only log it. The watchdog never forces an attack.
@@ -472,6 +507,7 @@ node scripts/batch.ts 100   # mirror batch: win split, stalls, avg length
 node scripts/mirror.ts      # first tick where the two sides stop being exact mirrors (MAP=large for the big map)
 node scripts/ab.ts 200 "threatRoute" "-"   # A/B two bot configs (flags from BotConfig)
 node scripts/bench.ts       # ~500/side perf
+node scripts/report.ts 1 bastion   # battle report of one bot match (also saved to reports/)
 ```
 
 Viewer keys: Space pauses, I toggles the intent overlay. Matches auto-restart with the next seed 5 s after they end.

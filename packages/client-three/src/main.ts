@@ -149,11 +149,28 @@ function connect(): void {
       for (const t of msg.types) loadModel(t.model);
       buildMap(msg.map);
     } else if (msg.t === 'role') onRole(msg.side, msg.players, msg.sandbox);
+    else if (msg.t === 'report') showReport(msg.id, msg.text);
     else { prev = cur; cur = msg; curAt = performance.now(); onSnap(msg); }
   };
   ws.onclose = () => setTimeout(connect, 1000);
 }
 const send = (msg: ClientMsg) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg));
+
+// battle report at the end of a match; stays up across the restart until rated or closed
+let reportId = '';
+function showReport(id: string, text: string): void {
+  reportId = id;
+  $('reporttext').textContent = text;
+  ($('reportnote') as HTMLInputElement).value = '';
+  $('report').style.display = 'flex';
+}
+for (const b of document.querySelectorAll<HTMLButtonElement>('#report [data-v]')) {
+  b.onclick = () => {
+    send({ t: 'rate', id: reportId, verdict: b.dataset.v as 'fair' | 'cheesy' | 'dumb', note: ($('reportnote') as HTMLInputElement).value.trim() || undefined });
+    $('report').style.display = 'none';
+  };
+}
+$('reportclose').onclick = () => { $('report').style.display = 'none'; };
 
 for (const s of SPEEDS) {
   const b = document.createElement('button');
@@ -169,6 +186,7 @@ const setFog = (f: number) => { fogSide = f; for (const b of document.querySelec
 for (const b of document.querySelectorAll<HTMLElement>('[data-fog]')) b.onclick = () => setFog(Number(b.dataset.fog));
 setFog(fogSide); // reflect ?fog= in the buttons
 addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement) return; // typing a report note isn't a hotkey
   if (e.key === ' ') { e.preventDefault(); send({ t: 'pause', v: !cur?.paused }); }
   if ((e.key === 'f' || e.key === 'F') && mySide < 0) setFog(fogSide === 1 ? -1 : fogSide + 1); // players only get their own fog
 });
@@ -498,6 +516,7 @@ addEventListener('pointerup', (e) => {
 
 // keys: orders while playing, camera always
 addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement) return;
   keys.add(e.key.toLowerCase());
   if (!active()) return;
   const k = e.key.toLowerCase();

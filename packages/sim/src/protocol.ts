@@ -47,7 +47,10 @@ export interface SnapMsg {
 /** Which side this connection controls (-1 = spectator) and who is playing what. */
 export interface RoleMsg { t: 'role'; side: Side | -1; players: [string, string]; sandbox: boolean }
 
-export type ServerMsg = InitMsg | SnapMsg | RoleMsg;
+/** End of a match: the battle report's summary; `id` names the saved report a rating goes to. */
+export interface ReportMsg { t: 'report'; id: string; text: string }
+
+export type ServerMsg = InitMsg | SnapMsg | RoleMsg | ReportMsg;
 
 export type ClientMsg =
   | { t: 'speed'; v: number }
@@ -57,7 +60,8 @@ export type ClientMsg =
   | { t: 'command'; cmd: Command } // only for the side you control; validated by the sim like a bot's
   | { t: 'difficulty'; side: Side; level: 'easy' | 'normal' | 'hard' }
   | { t: 'sandbox'; on: boolean } // restart the current map as an empty sandbox (or back to a normal match)
-  | { t: 'spawn'; side: Side; typeId: string; x: number; y: number }; // sandbox only: free squad at a point
+  | { t: 'spawn'; side: Side; typeId: string; x: number; y: number } // sandbox only: free squad at a point
+  | { t: 'rate'; id: string; verdict: 'fair' | 'cheesy' | 'dumb'; note?: string }; // player's verdict on the last battle report
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const typeIndex = new Map(UNIT_TYPES.map((t, i) => [t.id, i]));

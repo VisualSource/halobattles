@@ -26,6 +26,8 @@ export interface BotConfig {
   // A per-route "worth it" rule (dodge half the danger for <=1.5x the length) lost on 3 of 4 maps.
   routeMode?: 'safe' | 'direct';
   flankByCounter?: boolean; // A/B switch: pick flankers by counters first, speed second
+  noLocalFights?: boolean; // A/B switch: in contact, judge the fight only by the global estimate
+  noLastStand?: boolean; // A/B switch: retreat even when the fight is already at our HQ
 }
 
 export const DIFFICULTY: Record<'easy' | 'normal' | 'hard', BotConfig> = {
@@ -81,6 +83,9 @@ const HOLD_RETREAT_PAD = 20; // a retreat ends only when no enemy army is within
 const HOLD_RETREAT_TICKS = 4 * TICK_HZ; // ...for this long
 const FAIL_PENALTY = 0.3; // commit ratio added after an attack ends in retreat...
 const FAIL_DECAY = 30 * TICK_HZ; // ...fading to nothing over this long
+const LOCAL_R = 80; // a local fight = enemy army seen within this of the contact point...
+const LOCAL_FRESH = 10 * TICK_HZ; // ...within this long
+const HOME_STAND = 60; // in contact this close to our HQ there's nowhere left to retreat to: fight
 
 export type Goal = 'advance' | 'gather' | 'hold' | 'attack' | 'retreat';
 
@@ -256,7 +261,17 @@ export class Commander {
     if (this.goal === 'hold' && this.waited > STANDOFF_MAX) this.probeUntil = v.tick + PROBE_TICKS; // and it persists: a one-think probe went nowhere
     const staleStandoff = v.tick < this.probeUntil;
     // during a probe the fight decides, not the estimate (a probe retreated at 50 m contact before firing a shot)
-    if (contact) goal = !maxed && !staleStandoff && ((this.goal === 'retreat' && ratio < commit) || ratio < this.cfg.retreat) ? 'retreat' : 'attack';
+    // a fight is judged by who is actually there too, not only by the estimate of their whole army: a side that fell behind
+    // overall retreated from every fight, even ones it was winning, and bled out at its HQ (Bastion seed 1)
+    const mineArmy = army.map(forceOf);
+    const localRatio = (at: Vec) => {
+      const T: Force[] = [];
+      for (const mm of this.memory.values()) if (isArmy(mm.type.id) && v.tick - mm.tick < LOCAL_FRESH && dist(mm.x, mm.y, at.x, at.y) < LOCAL_R) T.push({ type: mm.type, count: mm.count, hp: mm.count * mm.type.hp, w: 1 });
+      return T.length ? power(mineArmy, T) / Math.max(power(T, mineArmy), 1e-6) : 0;
+    };
+    const fightRatio = nearPos && !this.cfg.noLocalFights ? Math.max(ratio, localRatio(nearPos)) : ratio;
+    const cornered = !this.cfg.noLastStand && dist(ac.x, ac.y, home.x, home.y) < HOME_STAND;
+    if (contact) goal = !maxed && !staleStandoff && !cornered && ((this.goal === 'retreat' && fightRatio < commit) || fightRatio < this.cfg.retreat) ? 'retreat' : 'attack';
     else if (stillRetreating) goal = 'retreat';
     else if (!gathered && !keepAttacking) goal = 'gather';
     else if (maxed || staleStandoff || ratio >= commit || (this.goal === 'attack' && ratio >= this.cfg.retreat)) goal = 'attack'; // stay committed
@@ -329,7 +344,10 @@ export class Commander {
     const zonesToTake = v.zones.map((z, i) => ({ z, i })).filter(({ z }) => z.owner !== v.side)
       .sort((a, b) => (a.z.owner === -1 ? 0 : 1) - (b.z.owner === -1 ? 0 : 1) || dist(ac.x, ac.y, a.z.x, a.z.y) - dist(ac.x, ac.y, b.z.x, b.z.y));
     // only infantry captures: an army without any heads for the enemy instead of standing on a zone it can't take
-    const nextZone = core.some((s) => s.cls === 'infantry') ? zonesToTake[0]?.z : undefined;
+    // ...skipping zones a capture team already owns: the nearest-zone pick flipped as the army moved, which kicked the team
+    // off its zone each time and the marines walked back and forth between two zones (Bastion seed 1)
+    const teamed = new Set([...this.captureTeams].filter(([id]) => army.some((s) => s.id === id)).map(([, zi]) => zi));
+    const nextZone = core.some((s) => s.cls === 'infantry') ? (zonesToTake.find(({ i }) => !teamed.has(i)) ?? zonesToTake[0])?.z : undefined;
     const enemyZone = zonesToTake.find(({ z }) => z.owner !== -1)?.z;
     let target: Vec, kind: OrderKind = 'attackMove';
     // attack a real remembered group (the nearest), not the average of all of them: two groups far apart average to

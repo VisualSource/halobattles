@@ -1,9 +1,14 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { DIFFICULTY, TICK_HZ, createMatch, encodeInit, encodeSnap, spawnSquad, tickMatch, type ClientMsg, type Command, type InitMsg, type Match, type Shot, type Side } from '@rts/sim';
+import { DIFFICULTY, Recorder, TICK_HZ, createMatch, encodeInit, encodeSnap, reportText, spawnSquad, tickMatch, type BattleReport, type ClientMsg, type Command, type InitMsg, type Match, type Shot, type Side } from '@rts/sim';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16];
 const LEVELS = ['easy', 'normal', 'hard'] as const;
+const MAP = process.env.MAP ?? 'bastion'; // MAP=open|large|choke|lanes too
+const REPORTS = join(import.meta.dirname, '../../../reports'); // battle reports: <repo>/reports/<id>.json
+const VERDICTS = ['fair', 'cheesy', 'dumb'];
 
 let match: Match;
 let init: InitMsg;
@@ -11,6 +16,8 @@ let speed = 1, paused = false, acc = 0, shots: Shot[] = [], endedAt = 0, stallLo
 let levels: [typeof LEVELS[number], typeof LEVELS[number]] = ['normal', 'normal'];
 let queued: Command[] = []; // human commands for the next tick
 let sandbox = false; // empty map, both bots off, no win condition; everyone controls both sides and sees everything
+let rec: Recorder | null = null; // battle report of the running match (none in the sandbox)
+let last: { id: string; report: BattleReport } | null = null; // the finished match a rating goes to
 
 const wss = new WebSocketServer({ port: PORT });
 const role = new Map<WebSocket, Side | -1>(); // every connection: spectator (-1) or the side it controls
@@ -19,13 +26,19 @@ const controller = (side: Side) => [...role].find(([, s]) => s === side)?.[0];
 const players = (): [string, string] => [0, 1].map((sd) => (controller(sd as Side) ? 'human' : levels[sd])) as [string, string];
 
 function start(seed: number): void {
-  match = createMatch({ seed, map: process.env.MAP ?? 'bastion', bots: [DIFFICULTY[levels[0]], DIFFICULTY[levels[1]]], sandbox }); // MAP=open|large|choke|lanes too
+  match = createMatch({ seed, map: MAP, bots: [DIFFICULTY[levels[0]], DIFFICULTY[levels[1]]], sandbox });
   if (!sandbox) match.human = [!!controller(0), !!controller(1)]; // whoever holds a side keeps it across matches
   init = encodeInit(match.world, players());
+  rec = sandbox ? null : new Recorder(match, MAP, players());
   shots = []; acc = 0; endedAt = 0; stallLogged = false; queued = [];
   console.log(`match start seed=${seed} ${sandbox ? 'SANDBOX' : `players=${players().join(' vs ')}`}`);
   for (const ws of role.keys()) send(ws, init);
   if (role.size) announce();
+}
+
+function saveReport(id: string, r: BattleReport): void {
+  try { mkdirSync(REPORTS, { recursive: true }); writeFileSync(join(REPORTS, `${id}.json`), JSON.stringify(r)); }
+  catch (e) { console.log(`report not saved: ${e}`); } // a full disk must not take the match down
 }
 
 function send(ws: WebSocket, msg: object): void {
@@ -62,6 +75,10 @@ wss.on('connection', (ws) => {
       start(match.world.seed);
     } else if (m?.t === 'spawn' && sandbox) {
       spawnSquad(match.world, m.side, m.typeId, m.x, m.y); // validated there
+    } else if (m?.t === 'rate' && last && m.id === last.id && VERDICTS.includes(m.verdict)) {
+      // only the last report, by its id, and only a known verdict: the file name never comes from the client
+      last.report.rating = { verdict: m.verdict, note: typeof m.note === 'string' ? m.note.slice(0, 500) : undefined, side: role.get(ws) };
+      saveReport(last.id, last.report);
     } else if (m?.t === 'command' && m.cmd && typeof m.cmd === 'object') {
       // sandbox: you command either side; otherwise only the side you hold
       const side = sandbox ? (m.cmd.side === 0 || m.cmd.side === 1 ? m.cmd.side : -1) : role.get(ws);
@@ -78,6 +95,7 @@ setInterval(() => {
     acc += speed;
     for (; acc >= 1 && w.winner === null; acc--) {
       tickMatch(match, queued);
+      rec?.tick();
       queued = [];
       shots.push(...w.shots);
     }
@@ -86,6 +104,15 @@ setInterval(() => {
   if (w.winner !== null && !endedAt) {
     endedAt = Date.now();
     console.log(`seed=${w.seed} winner=${w.winner} at ${(w.tick / TICK_HZ).toFixed(1)}s`);
+    if (rec) {
+      const report = rec.finish();
+      report.players = players(); // whoever held each side at the end
+      const id = `${MAP}-${w.seed}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      last = { id, report };
+      saveReport(id, report);
+      for (const ws of role.keys()) send(ws, { t: 'report', id, text: reportText(report) });
+      rec = null;
+    }
   }
   // each connection gets only what its role may see (players: their side's fog; spectators: everything)
   const intents: [typeof match.bots[0]['intent'] | null, typeof match.bots[1]['intent'] | null] = [match.human[0] ? null : match.bots[0].intent, match.human[1] ? null : match.bots[1].intent];

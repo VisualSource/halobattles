@@ -7,7 +7,7 @@ const cfg = (flags: string): BotConfig => {
   const c: Record<string, unknown> = { ...DIFFICULTY.normal, name: flags };
   for (const f of flags.split(',').filter((f) => f && f !== '-')) {
     const [k, val] = f.split('=');
-    if (!(k in { noArtilleryCover: 1, noBombard: 1, noFlank: 1, noGuard: 1, noDefend: 1, noCaptureTeams: 1, noGoalMemory: 1, straightLines: 1, holdFlank: 1, routeMode: 1, flankByCounter: 1 })) throw new Error(`unknown flag ${k}`);
+    if (!(k in { noArtilleryCover: 1, noBombard: 1, noFlank: 1, noGuard: 1, noDefend: 1, noCaptureTeams: 1, noGoalMemory: 1, straightLines: 1, holdFlank: 1, routeMode: 1, flankByCounter: 1, noLocalFights: 1, noLastStand: 1 })) throw new Error(`unknown flag ${k}`);
     c[k] = val ?? true;
   }
   return c as unknown as BotConfig;
