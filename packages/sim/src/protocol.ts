@@ -45,7 +45,7 @@ export interface SnapMsg {
 }
 
 /** Which side this connection controls (-1 = spectator) and who is playing what. */
-export interface RoleMsg { t: 'role'; side: Side | -1; players: [string, string] }
+export interface RoleMsg { t: 'role'; side: Side | -1; players: [string, string]; sandbox: boolean }
 
 export type ServerMsg = InitMsg | SnapMsg | RoleMsg;
 
@@ -55,7 +55,9 @@ export type ClientMsg =
   | { t: 'restart'; seed?: number }
   | { t: 'join'; side: Side | -1 } // take a side (its bot stops) or go back to spectating
   | { t: 'command'; cmd: Command } // only for the side you control; validated by the sim like a bot's
-  | { t: 'difficulty'; side: Side; level: 'easy' | 'normal' | 'hard' };
+  | { t: 'difficulty'; side: Side; level: 'easy' | 'normal' | 'hard' }
+  | { t: 'sandbox'; on: boolean } // restart the current map as an empty sandbox (or back to a normal match)
+  | { t: 'spawn'; side: Side; typeId: string; x: number; y: number }; // sandbox only: free squad at a point
 
 const r2 = (v: number) => Math.round(v * 100) / 100;
 const typeIndex = new Map(UNIT_TYPES.map((t, i) => [t.id, i]));

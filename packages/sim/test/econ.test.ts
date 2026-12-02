@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { POP, START_CREDITS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, createWorld, mirroredMap, squadCost, step, type World } from '../src/index.ts';
+import { DIFFICULTY, POP, START_CREDITS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, createWorld, mirroredMap, squadCost, step, type World } from '../src/index.ts';
 
 // 240x160 test field: side 0 home at x 30, side 1 home at x 210, one neutral zone pair at x 100 / 140
 const map = () => mirroredMap('t', 'test', 60, 40, 4, [], { x: 30, y: 80 }, [{ x: 30, y: 80, r: 20, home: 0 }, { x: 100, y: 80, r: 15 }]);
@@ -126,5 +126,22 @@ describe('player snapshots', () => {
     expect(s0.squads.some((s) => s[1] === 1)).toBe(false);
     expect(s0.econ[1][0]).toBe(-1); // enemy credits hidden
     expect(s0.fog[1]).toBe(''); // enemy fog hidden
+  });
+});
+
+describe('sandbox', () => {
+  it('spawns are free and validated, only in sandbox, and an empty side does not end the match', async () => {
+    const { createMatch, spawnSquad } = await import('../src/index.ts');
+    const m = createMatch({ seed: 1, map: 'open', sandbox: true, bots: [DIFFICULTY.normal, DIFFICULTY.normal] }), w = m.world;
+    expect(w.units.length).toBe(0);
+    expect(m.human).toEqual([true, true]); // both bots off
+    expect(spawnSquad(w, 0, 'marine', 50, 50)).toBe(true);
+    expect(spawnSquad(w, 1, 'tank9000', 50, 50)).toBe(false);
+    expect(spawnSquad(w, 1, 'marine', Number.NaN, 50)).toBe(false);
+    expect(spawnSquad(w, 2 as 0, 'marine', 50, 50)).toBe(false);
+    for (let i = 0; i < 40; i++) step(w);
+    expect(w.winner).toBeNull(); // side 1 has nothing, still no winner
+    const normal = createMatch({ seed: 1, map: 'open', bots: [DIFFICULTY.normal, DIFFICULTY.normal] });
+    expect(spawnSquad(normal.world, 0, 'marine', 50, 50)).toBe(false); // not outside sandbox
   });
 });

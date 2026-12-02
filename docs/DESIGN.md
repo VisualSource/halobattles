@@ -286,6 +286,16 @@ There were 0 stalls in the 800 mirror matches. Route mode is chosen by `terrainF
 
 Jitter-free mirrors on `choke` and `lanes` drift by about 0.1 mm of float noise around tick 1000–1300 and then snowball into a winner, so the exact-draw test covers only `open` and `large`.
 
+### Sandbox (testing by hand)
+
+The **Sandbox** button in the 3D panel restarts the current map **empty**, with **both bots off** and **no win condition**.
+- Pick a side and a unit type in the spawn bar, then left-click the ground to drop a squad. Spawning is free and stays armed for repeated clicks; right-click or Esc stops it.
+- Select and command either side. Mixed selections are split per side, and right-clicking a unit of the other side attacks it.
+- Everyone sees everything; F still switches the fog view.
+- Everything else is live and unchanged: combat, counters, capture zones, lockdown and pathing.
+- Implementation: `World.sandbox` skips the win check. `spawnSquad` validates its input (the server is a trust boundary) and works only in sandbox. The server lets any connection command both sides while sandbox is on.
+- Checks: a unit test, plus `scripts/sandboxcheck.ts` end to end (on its own port).
+
 ### Softer counters (2026-12-01)
 
 Player feedback: counters were too aggressive. Several were wipeouts, with the loser dealing 0–3 %. The causes, found with `scripts/triangle.ts` (cost-equal duels for every counter matchup, with overrides for tuning):

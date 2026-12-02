@@ -23,6 +23,8 @@
       #buy { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); background: var(--panel); padding: 8px; border-radius: 6px; display: none; gap: 4px; }
       #buy button { display: flex; flex-direction: column; align-items: center; min-width: 74px; }
       #buy button:disabled { opacity: 0.4; cursor: default; }
+      #spawn { position: fixed; left: 50%; bottom: 10px; transform: translateX(-50%); background: var(--panel); padding: 8px; border-radius: 6px; display: none; gap: 4px; align-items: center; }
+      #spawn button.on { background: #3d5a80; border-color: #5b84b8; }
       #mode { position: fixed; left: 10px; bottom: 10px; background: var(--panel); padding: 6px 10px; border-radius: 6px; display: none; }
     </style>
   </head>
@@ -36,6 +38,7 @@
         <button id="restart">Replay seed</button>
         <button id="next">Next seed</button>
       </div>
+      <div class="row"><button id="sandbox">Sandbox: off</button></div>
       <div class="row">Play as:
         <button data-join="-1" class="on">Spectate</button>
         <button data-join="0">Side 0</button>
@@ -54,6 +57,7 @@
     </aside>
     <div id="box"></div>
     <div id="buy"></div>
+    <div id="spawn"></div>
     <div id="mode"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>

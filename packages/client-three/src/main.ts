@@ -147,7 +147,7 @@ function connect(): void {
       $('seed').textContent = `${msg.map.name} · seed ${msg.seed}`;
       for (const t of msg.types) loadModel(t.model);
       buildMap(msg.map);
-    } else if (msg.t === 'role') onRole(msg.side, msg.players);
+    } else if (msg.t === 'role') onRole(msg.side, msg.players, msg.sandbox);
     else { prev = cur; cur = msg; curAt = performance.now(); onSnap(msg); }
   };
   ws.onclose = () => setTimeout(connect, 1000);
@@ -297,10 +297,19 @@ const selected = new Set<number>(); // squad ids
 let armed = false; // A pressed: the next left-click is an attack-move
 const keys = new Set<string>();
 const pings = new Set<THREE.Mesh>();
+let sandbox = false; // free spawning, both sides yours, full vision
+let spawnType: string | null = null; // sandbox: armed unit type, left-click places it
+let spawnSide: 0 | 1 = 0;
+const controllable = (side: number) => sandbox || side === mySide;
+const active = () => sandbox || mySide >= 0; // anything to command at all
 
-function onRole(side: number, players: [string, string]): void {
+function onRole(side: number, players: [string, string], sb = false): void {
   mySide = side;
+  sandbox = sb;
+  spawnType = null;
   selected.clear();
+  $('sandbox').textContent = `Sandbox: ${sb ? 'on' : 'off'}`;
+  $('sandbox').classList.toggle('on', sb);
   for (const b of document.querySelectorAll<HTMLElement>('[data-join]')) b.classList.toggle('on', Number(b.dataset.join) === side);
   for (const sel of document.querySelectorAll<HTMLSelectElement>('[data-diff]')) {
     const sd = Number(sel.dataset.diff);
@@ -308,21 +317,54 @@ function onRole(side: number, players: [string, string]): void {
     if (players[sd] !== 'human') sel.value = players[sd];
   }
   // playing: left = select, right = order, middle-drag = pan; spectating: the usual map controls
-  controls.mouseButtons = side >= 0 ? { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: null } : { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
-  setFog(side >= 0 ? side : -1); // a player sees through their own side's eyes (the server only sends that anyway)
-  $('fogrow').style.display = side >= 0 ? 'none' : '';
-  $('buy').style.display = side >= 0 && init?.map.zones.length ? 'flex' : 'none';
-  $('help').textContent = side >= 0
+  controls.mouseButtons = active() ? { LEFT: null, MIDDLE: THREE.MOUSE.PAN, RIGHT: null } : { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
+  setFog(!sb && side >= 0 ? side : -1); // a player sees through their own side's eyes (the server only sends that anyway)
+  $('fogrow').style.display = !sb && side >= 0 ? 'none' : '';
+  $('buy').style.display = !sb && side >= 0 && init?.map.zones.length ? 'flex' : 'none';
+  $('spawn').style.display = sb ? 'flex' : 'none';
+  setMode('');
+  $('help').textContent = sb
+    ? 'SANDBOX: pick a side + unit below, left-click the ground to place (stays armed; right-click/Esc stops) · select and order either side · A attack-move · H hold · R retreat · D deploy · W/S/arrows pan · Q/E rotate · wheel zoom'
+    : side >= 0
     ? 'Left: select (drag = box, Shift = add) · Right: move / attack enemy · A then left-click: attack-move · H hold · R retreat · D deploy/pack artillery · Esc clear · W/S/arrows pan · Q/E rotate · wheel zoom · middle-drag pan'
     : 'Drag: pan · right-drag: rotate · wheel: zoom · Space: pause · ring under a unit = team (dimmer = hurt)';
   buildBuyBar();
+  buildSpawnBar();
+}
+$('sandbox').onclick = () => send({ t: 'sandbox', on: !sandbox });
+
+// sandbox spawn bar: side toggle + one button per unit type
+function buildSpawnBar(): void {
+  const bar = $('spawn');
+  bar.innerHTML = '';
+  for (const sd of [0, 1] as const) {
+    const b = document.createElement('button');
+    b.textContent = `Side ${sd}`;
+    b.style.color = `#${SIDE_COLOR[sd].getHexString()}`;
+    b.classList.toggle('on', spawnSide === sd);
+    b.onclick = () => { spawnSide = sd; buildSpawnBar(); };
+    bar.append(b);
+  }
+  for (const t of init?.types ?? []) {
+    const b = document.createElement('button');
+    b.textContent = t.name;
+    b.classList.toggle('on', spawnType === t.id);
+    b.onclick = () => { spawnType = spawnType === t.id ? null : t.id; setMode(spawnType ? `Placing ${t.name} for side ${spawnSide}: left-click ground (right-click/Esc stops)` : ''); buildSpawnBar(); };
+    bar.append(b);
+  }
 }
 for (const b of document.querySelectorAll<HTMLElement>('[data-join]')) b.onclick = () => send({ t: 'join', side: Number(b.dataset.join) as 0 | 1 | -1 });
 for (const sel of document.querySelectorAll<HTMLSelectElement>('[data-diff]')) sel.onchange = () => send({ t: 'difficulty', side: Number(sel.dataset.diff) as 0 | 1, level: sel.value as 'easy' | 'normal' | 'hard' });
 
-function command(c: Omit<Command, 'side'>): void {
-  if (mySide < 0) return;
-  send({ t: 'command', cmd: { ...c, side: mySide as 0 | 1 } });
+function command(c: Omit<Command, 'side'>, side = mySide): void {
+  if (!controllable(side) || side < 0) return;
+  send({ t: 'command', cmd: { ...c, side: side as 0 | 1 } });
+}
+/** The selection grouped by side (a sandbox selection can hold both). */
+function selectionBySide(): Map<number, number[]> {
+  const by = new Map<number, number[]>();
+  for (const s of cur?.squads ?? []) if (selected.has(s[0])) by.set(s[1], [...(by.get(s[1]) ?? []), s[0]]);
+  return by;
 }
 function ping(x: number, y: number, color: string): void {
   const p = new THREE.Mesh(new THREE.RingGeometry(2, 3, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true }));
@@ -381,21 +423,31 @@ const canvas = renderer.domElement, box = $('box');
 let dragFrom: [number, number] | null = null;
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (e) => {
-  if (mySide < 0) return;
+  if (!active()) return;
   if (e.button === 0) {
+    if (sandbox && spawnType) { // place a squad, stay armed for the next one
+      const g = groundAt(e.clientX, e.clientY);
+      if (g) { send({ t: 'spawn', side: spawnSide, typeId: spawnType, x: g.x, y: g.y }); ping(g.x, g.y, `#${SIDE_COLOR[spawnSide].getHexString()}`); }
+      return;
+    }
     if (armed) {
       const g = groundAt(e.clientX, e.clientY);
-      if (g && selected.size) { command({ squads: [...selected], kind: 'attackMove', x: g.x, y: g.y }); ping(g.x, g.y, '#ffb03a'); }
+      if (g) for (const [sd, ids] of selectionBySide()) command({ squads: ids, kind: 'attackMove', x: g.x, y: g.y }, sd);
+      if (g && selected.size) ping(g.x, g.y, '#ffb03a');
       armed = false;
       setMode('');
       return;
     }
     dragFrom = [e.clientX, e.clientY];
-  } else if (e.button === 2 && selected.size) {
-    const enemy = unitAt(e.clientX, e.clientY, (o) => o.side !== mySide);
-    if (enemy) { command({ squads: [...selected], kind: 'attack', target: enemy.squad }); ping(enemy.root.position.x, enemy.root.position.z, '#ff5a4a'); return; }
+  } else if (e.button === 2) {
+    if (spawnType) { spawnType = null; setMode(''); buildSpawnBar(); return; }
+    // per side: right-clicking a unit of the other side attacks it, otherwise move there
     const g = groundAt(e.clientX, e.clientY);
-    if (g) { command({ squads: [...selected], kind: 'move', x: g.x, y: g.y }); ping(g.x, g.y, '#7ddc6b'); }
+    for (const [sd, ids] of selectionBySide()) {
+      const enemy = unitAt(e.clientX, e.clientY, (o) => o.side !== sd);
+      if (enemy) { command({ squads: ids, kind: 'attack', target: enemy.squad }, sd); ping(enemy.root.position.x, enemy.root.position.z, '#ff5a4a'); }
+      else if (g) { command({ squads: ids, kind: 'move', x: g.x, y: g.y }, sd); ping(g.x, g.y, '#7ddc6b'); }
+    }
   }
 });
 addEventListener('pointermove', (e) => {
@@ -411,13 +463,13 @@ addEventListener('pointerup', (e) => {
   box.style.display = 'none';
   if (!e.shiftKey) selected.clear();
   if (Math.abs(e.clientX - x0) + Math.abs(e.clientY - y0) < 6) { // a click: the squad under the cursor
-    const o = unitAt(e.clientX, e.clientY, (u) => u.side === mySide);
+    const o = unitAt(e.clientX, e.clientY, (u) => controllable(u.side));
     if (o) selected.add(o.squad);
     return;
   }
   const [l, r, t, b] = [Math.min(x0, e.clientX), Math.max(x0, e.clientX), Math.min(y0, e.clientY), Math.max(y0, e.clientY)];
   for (const o of units.values()) {
-    if (o.side !== mySide) continue;
+    if (!controllable(o.side)) continue;
     const [sx, sy] = toScreen(o.root.position);
     if (sx >= l && sx <= r && sy >= t && sy <= b) selected.add(o.squad);
   }
@@ -426,16 +478,18 @@ addEventListener('pointerup', (e) => {
 // keys: orders while playing, camera always
 addEventListener('keydown', (e) => {
   keys.add(e.key.toLowerCase());
-  if (mySide < 0) return;
-  const k = e.key.toLowerCase(), sel = [...selected];
-  if (k === 'escape') { selected.clear(); armed = false; setMode(''); return; }
-  if (!sel.length) return;
+  if (!active()) return;
+  const k = e.key.toLowerCase();
+  if (k === 'escape') { selected.clear(); armed = false; spawnType = null; setMode(''); buildSpawnBar(); return; }
+  if (!selected.size) return;
   if (k === 'a') { armed = true; setMode('Attack-move: left-click a spot (Esc cancels)'); }
-  else if (k === 'h') command({ squads: sel, kind: 'hold' });
-  else if (k === 'r') command({ squads: sel, kind: 'retreat' });
-  else if (k === 'd') { // deploy if any selected artillery is mobile, else pack up
-    const deps = cur?.squads.filter((s) => selected.has(s[0]) && init!.types[s[8]].deployTime > 0) ?? [];
-    if (deps.length) command({ squads: deps.map((s) => s[0]), kind: 'deploy', deploy: deps.some((s) => DEPLOY_STATES[s[9]] === 'mobile') });
+  else if (k === 'h') for (const [sd, ids] of selectionBySide()) command({ squads: ids, kind: 'hold' }, sd);
+  else if (k === 'r') for (const [sd, ids] of selectionBySide()) command({ squads: ids, kind: 'retreat' }, sd);
+  else if (k === 'd') { // deploy if any selected artillery is mobile, else pack up (per side)
+    for (const [sd, ids] of selectionBySide()) {
+      const deps = cur?.squads.filter((s) => ids.includes(s[0]) && init!.types[s[8]].deployTime > 0) ?? [];
+      if (deps.length) command({ squads: deps.map((s) => s[0]), kind: 'deploy', deploy: deps.some((s) => DEPLOY_STATES[s[9]] === 'mobile') }, sd);
+    }
   }
 });
 addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
@@ -444,7 +498,7 @@ function panCamera(): void {
   const speed = camera.position.distanceTo(controls.target) * 0.015;
   const fwd = new THREE.Vector3().subVectors(controls.target, camera.position).setY(0).normalize(), right = new THREE.Vector3(-fwd.z, 0, fwd.x);
   const move = new THREE.Vector3();
-  const playing = mySide >= 0; // A and D are orders while playing, so they only pan when spectating
+  const playing = active(); // A and D are orders while playing, so they only pan when spectating
   if (keys.has('w') || keys.has('arrowup')) move.add(fwd);
   if (keys.has('s') || keys.has('arrowdown')) move.sub(fwd);
   if (keys.has('arrowright') || (!playing && keys.has('d'))) move.add(right);
@@ -473,13 +527,13 @@ function buildBuyBar(): void {
   }
 }
 function updateBuyBar(m: SnapMsg): void {
-  if (mySide < 0 || !init) return;
+  for (const id of [...selected]) if (!m.squads.some((s) => s[0] === id)) selected.delete(id); // dead squads drop out
+  if (mySide < 0 || sandbox || !init) return;
   const [credits, pop, cap] = m.econ[mySide] ?? [0, 0, 0];
   for (const b of $('buy').querySelectorAll<HTMLButtonElement>('button')) {
     const t = init.types.find((ty) => ty.id === b.dataset.type)!;
     b.disabled = credits < squadCost(t) || pop >= cap;
   }
-  for (const id of [...selected]) if (!m.squads.some((s) => s[0] === id)) selected.delete(id); // dead squads drop out
 }
 
 connect();

@@ -11,6 +11,7 @@ export interface MatchSetup {
   armies?: [ArmySpec[], ArmySpec[]];
   bots: [BotConfig, BotConfig];
   jitter?: number; // spawn jitter in m; 0 = perfectly mirrored start
+  sandbox?: boolean; // empty map, both bots off, no win condition, free spawning
 }
 
 /** human[side] = a person controls that side: its bot doesn't think (the person's commands come in as `extra`). */
@@ -20,9 +21,14 @@ export function createMatch(o: MatchSetup): Match {
   const mapFn = MAPS[o.map ?? 'open'];
   if (!mapFn) throw new Error(`unknown map ${o.map}`);
   return {
-    world: (() => { const map = mapFn(), army = map.zones.length ? STARTER_ARMY : DEFAULT_ARMY; return createWorld({ map, seed: o.seed, armies: o.armies ?? [army, army], jitter: o.jitter }); })(),
+    world: (() => {
+      const map = mapFn(), army = map.zones.length ? STARTER_ARMY : DEFAULT_ARMY;
+      const w = createWorld({ map, seed: o.seed, armies: o.sandbox ? [[], []] : o.armies ?? [army, army], jitter: o.jitter });
+      w.sandbox = !!o.sandbox;
+      return w;
+    })(),
     bots: [new Commander(0, o.bots[0]), new Commander(1, o.bots[1])],
-    human: [false, false],
+    human: o.sandbox ? [true, true] : [false, false],
   };
 }
 

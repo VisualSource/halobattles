@@ -31,6 +31,7 @@ export interface World {
   zones: Zone[];
   credits: [number, number];
   log: string[];
+  sandbox: boolean; // free spawning, no win condition (testing by hand)
 }
 
 const STANCES: Stance[] = ['aggressive', 'defensive', 'holdFire'];
@@ -46,6 +47,7 @@ export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[],
     roster: [{}, {}], kills: [{}, {}],
     zones: m.zones.map((z) => ({ ...z, owner: z.home ?? -1, progress: z.home === 0 ? 1 : z.home === 1 ? -1 : 0 })),
     credits: [START_CREDITS, START_CREDITS],
+    sandbox: false,
   };
   for (const side of [0, 1] as Side[]) {
     const spawn = m.spawns[side], fwd = side === 0 ? 1 : -1;
@@ -64,6 +66,14 @@ export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[],
   }
   updateFog(w);
   return w;
+}
+
+/** Sandbox: drop a squad anywhere, free. Trust boundary (comes from a client): validated, clamped to open ground. */
+export function spawnSquad(w: World, side: Side, typeId: string, x: number, y: number): boolean {
+  const type = UNIT_BY_ID.get(typeId);
+  if (!w.sandbox || (side !== 0 && side !== 1) || !type || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+  addSquad(w, side, type, nearestOpen(w.map, { x, y }), false);
+  return true;
 }
 
 function addSquad(w: World, side: Side, type: UnitType, p: Vec, starting = true): void {
@@ -237,7 +247,7 @@ export function step(w: World, cmds: Command[] = []): void {
   const alive = [0, 0];
   for (const u of w.units) if (u.alive) alive[u.side]++;
   const out = [0, 1].map((sd) => !alive[sd] && !w.zones.some((z) => z.owner === sd));
-  if (out[0] || out[1]) w.winner = out[0] && out[1] ? -1 : out[0] ? 1 : 0;
+  if (!w.sandbox && (out[0] || out[1])) w.winner = out[0] && out[1] ? -1 : out[0] ? 1 : 0;
   w.tick++;
 }
 
