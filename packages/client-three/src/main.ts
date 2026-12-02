@@ -120,8 +120,9 @@ function buildMap(m: InitMsg['map']): void {
 
   shotLines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8 }));
   world.add(shotLines);
-  projMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.7, 8, 6), new THREE.MeshBasicMaterial({ color: '#ffe08a' }), 512);
+  projMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshBasicMaterial({ color: '#ffd060' }), 512);
   projMesh.count = 0;
+  projMesh.frustumCulled = false; // its bounding sphere is computed once and goes stale as shells move: culled when zoomed in
   world.add(projMesh);
 
   // ?focus=x,y,distance opens on a spot (sim metres), e.g. ?focus=40,200,60 for side 0's base on bastion;
@@ -237,6 +238,9 @@ function onSnap(m: SnapMsg): void {
   const pos: number[] = [], col: number[] = [];
   for (const s of m.shots) {
     const c = SIDE_COLOR[s[4]];
+    if (s[5] === 2) { flash(s[2], s[3], Math.max(s[6], 1.5), '#ff9a3c', 450, 1); continue; } // shell lands: blast the size of its splash
+    flash(s[0], s[1], s[5] === 1 ? 1 + s[6] * 0.35 : 0.6, s[5] === 1 ? '#fff1b0' : '#ffe9a0', s[5] === 1 ? 160 : 90, s[5] === 1 ? 2.2 : 1.5); // muzzle flash
+    if (s[5] === 1) continue; // the shell itself is drawn in flight
     pos.push(s[0], 1.5, s[1], s[2], 1.5, s[3]);
     col.push(c.r, c.g, c.b, 1, 1, 0.8);
   }
@@ -246,7 +250,7 @@ function onSnap(m: SnapMsg): void {
   shotLines.geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
   const mtx = new THREE.Matrix4();
   projMesh.count = Math.min(m.proj.length, 512);
-  for (let i = 0; i < projMesh.count; i++) projMesh.setMatrixAt(i, mtx.makeTranslation(m.proj[i][0], 3, m.proj[i][1]));
+  for (let i = 0; i < projMesh.count; i++) projMesh.setMatrixAt(i, mtx.makeTranslation(m.proj[i][0], m.proj[i][3] ?? 3, m.proj[i][1])); // artillery shells arc
   projMesh.instanceMatrix.needsUpdate = true;
 }
 
@@ -254,6 +258,11 @@ function onSnap(m: SnapMsg): void {
 function frame(): void {
   requestAnimationFrame(frame);
   panCamera();
+  for (const f of [...flashes]) {
+    const a = (performance.now() - f.userData.t0) / f.userData.ms;
+    if (a >= 1) { world.remove(f); (f.material as THREE.Material).dispose(); flashes.delete(f); }
+    else { f.scale.setScalar(f.userData.size * (0.6 + 0.8 * a)); (f.material as THREE.MeshBasicMaterial).opacity = 1 - a; }
+  }
   for (const p of [...pings]) { // order confirmations fade out
     const a = (performance.now() - p.userData.t0) / 600;
     if (a >= 1) { world.remove(p); pings.delete(p); } else { p.scale.setScalar(1 + a); (p.material as THREE.MeshBasicMaterial).opacity = 1 - a; }
@@ -365,6 +374,18 @@ function selectionBySide(): Map<number, number[]> {
   const by = new Map<number, number[]>();
   for (const s of cur?.squads ?? []) if (selected.has(s[0])) by.set(s[1], [...(by.get(s[1]) ?? []), s[0]]);
   return by;
+}
+// short-lived effects (muzzle flashes, shell blasts): grow and fade, then go
+const flashes = new Set<THREE.Mesh>();
+const flashGeo = new THREE.SphereGeometry(1, 10, 8);
+function flash(x: number, y: number, size: number, color: string, ms: number, h: number): void {
+  if (flashes.size > 300) return; // huge battles: skip effects rather than slow the frame
+  const f = new THREE.Mesh(flashGeo, new THREE.MeshBasicMaterial({ color, transparent: true, depthWrite: false }));
+  f.position.set(x, h, y);
+  f.scale.setScalar(size);
+  f.userData = { t0: performance.now(), ms, size };
+  world.add(f);
+  flashes.add(f);
 }
 function ping(x: number, y: number, color: string): void {
   const p = new THREE.Mesh(new THREE.RingGeometry(2, 3, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true }));

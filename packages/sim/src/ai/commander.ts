@@ -42,8 +42,8 @@ const CONTACT_R = 50;
 const ADVANCE_STEP = 30;
 const BOMBARD_TICKS = 10 * TICK_HZ; // two artillery volleys before the push goes in
 const PRESSED_R = 35; // enemy army this close to our push = no time to bombard
-const ARTY_COVER = 48; // artillery firing position: this far back from the push target (range 60, min 15)
-const HOLD_STANDOFF = 55; // m between army centres while holding: past line weapons (max 32 + formation depth), inside artillery (60)
+const ARTY_COVER = UNIT_BY_ID.get('artillery')!.range * 0.8; // artillery firing position: this far back from the push target, inside its range
+const HOLD_STANDOFF = 55; // m between army centres while holding: past line weapons (max 32 + formation depth), inside artillery (120)
 const FLANK_MIN = 6; // push squads needed before a flank group is worth splitting off
 const FLANK_CLEAR = 40; // staging point this far past the enemy's outermost seen squad (outside AA reach 32 + pad)
 const FLANK_EDGE = 12; // a staging point closer than this to the map edge doesn't count
@@ -204,7 +204,8 @@ export class Commander {
     const finishing = ratio >= SCOUT_FINISH_RATIO;
     let scouts = v.own.filter((s) => s.role === 'scout' && !(finishing && s.hpFrac < SCOUT_REST_HP));
     let army = v.own.filter((s) => !scouts.includes(s));
-    if (!army.length) { army = scouts; scouts = []; }
+    // no army, or artillery alone (it cannot hunt or guard itself): the scouts become its escort
+    if (army.every((s) => s.role === 'artillery')) { army = [...army, ...scouts]; scouts = []; }
     // the flank group is out on purpose: keep it out of the army's centre and spread, or "gather" calls it back
     this.flank = this.flank.filter((id) => army.some((s) => s.id === id));
     const core = army.filter((s) => !this.flank.includes(s.id));
@@ -254,8 +255,7 @@ export class Commander {
     // (no ratio condition: with hidden reinforcements the ratio itself is what's unreliable; a bad probe retreats as usual)
     if (this.goal === 'hold' && this.waited > STANDOFF_MAX) this.probeUntil = v.tick + PROBE_TICKS; // and it persists: a one-think probe went nowhere
     const staleStandoff = v.tick < this.probeUntil;
-    // during a probe the fight decides, not the estimate (a probe retreated at 50 m contact before firing a shot);
-    // squads still auto-retreat at low hp in the sim
+    // during a probe the fight decides, not the estimate (a probe retreated at 50 m contact before firing a shot)
     if (contact) goal = !maxed && !staleStandoff && ((this.goal === 'retreat' && ratio < commit) || ratio < this.cfg.retreat) ? 'retreat' : 'attack';
     else if (stillRetreating) goal = 'retreat';
     else if (!gathered && !keepAttacking) goal = 'gather';
@@ -344,7 +344,7 @@ export class Commander {
     // nobody where we expected them (usually their spawn) and no sightings: sweep the map instead of idling there
     // enemy-held zones are public and taking them is how a side is finished: go there, don't sweep (Bastion seed 2)
     if (ePos || contact || enemyZone || (goal !== 'attack' && goal !== 'advance')) this.searching = false;
-    else if (!this.searching && dist(ac.x, ac.y, target.x, target.y) < 20) {
+    else if (!this.searching && army.some((s) => dist(s.cx, s.cy, target.x, target.y) < 20)) { // any squad: artillery covering from far back holds the centre short
       this.searching = true; // latched, or it flip-flops at the 20 m edge
       this.searchPts = searchPoints(m.width, m.height, target);
       this.searchIdx = 0;
@@ -698,8 +698,9 @@ function counterValue(t: UnitType, fs: Force[]): number {
 
 /** Where to look when nobody is where we expected: a 30 m ring around that spot first, then a coarse 4x2 map grid, nearest first. */
 function searchPoints(w: number, h: number, from: Vec): Vec[] {
-  // ring in absolute map directions so mirrored searches stay mirrored
-  const ring = [[0, -1], [1, 0], [0, 1], [-1, 0]].map(([dx, dy]) => ({ x: Math.min(w - 4, Math.max(4, from.x + dx * 30)), y: Math.min(h - 4, Math.max(4, from.y + dy * 30)) }));
+  // x steps flip with the map half so the two sides' rings are mirror images (fixed +x made side 1 search the wrong way)
+  const sx = from.x * 2 <= w ? 1 : -1;
+  const ring = [[0, -1], [1, 0], [0, 1], [-1, 0]].map(([dx, dy]) => ({ x: Math.min(w - 4, Math.max(4, from.x + sx * dx * 30)), y: Math.min(h - 4, Math.max(4, from.y + dy * 30)) }));
   const grid = [[1, 1], [3, 1], [5, 1], [7, 1], [7, 3], [5, 3], [3, 3], [1, 3]].map(([c, r]) => ({ x: (c * w) / 8, y: (r * h) / 4 })); // no column on the centre line
   const d = (p: Vec) => Math.hypot(p.x - from.x, p.y - from.y);
   return [...ring, ...grid.sort((a, b) => d(a) - d(b) || Math.abs(a.x * 2 - w) - Math.abs(b.x * 2 - w) || a.y - b.y)];

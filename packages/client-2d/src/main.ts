@@ -120,9 +120,13 @@ function frame(): void {
   }
 
   for (const s of cur.shots) {
-    ctx.strokeStyle = s[4] === 0 ? '#9fd0ffaa' : '#ffb3aaaa';
-    ctx.lineWidth = 0.25;
-    ctx.beginPath(); ctx.moveTo(s[0], s[1]); ctx.lineTo(s[2], s[3]); ctx.stroke();
+    if (s[5] === 1) continue; // shell launch: the shell is drawn in flight
+    ctx.strokeStyle = s[5] === 2 ? '#ff9a3c' : s[4] === 0 ? '#9fd0ffaa' : '#ffb3aaaa';
+    ctx.lineWidth = s[5] === 2 ? 0.5 : 0.25;
+    ctx.beginPath();
+    if (s[5] === 2) ctx.arc(s[2], s[3], Math.max(s[6], 1.5), 0, Math.PI * 2); // shell blast, splash-sized
+    else { ctx.moveTo(s[0], s[1]); ctx.lineTo(s[2], s[3]); }
+    ctx.stroke();
   }
 
   // ground first, air on top

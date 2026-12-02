@@ -2,7 +2,7 @@ import type { Intent } from './ai/commander.ts';
 import { UNIT_TYPES, popCap } from './data.ts';
 import type { World } from './sim.ts';
 import { visible } from './sim.ts';
-import type { Command, Shot, Side, UnitType, ZoneDef } from './types.ts';
+import type { Command, Projectile, Shot, Side, UnitType, ZoneDef } from './types.ts';
 
 // Renderer-agnostic wire format. JSON for now.
 // shortcut: full snapshots each broadcast; switch to per-side deltas + binary when unit counts or remote play need it.
@@ -97,8 +97,8 @@ export function encodeSnap(w: World, shots: Shot[], intents: [Intent | null, Int
     econ: ([0, 1] as const).map((sd) => [Math.floor(w.credits[sd]), w.squads.filter((s) => s.alive && s.side === sd).length, popCap(w.zones, sd)]),
     fog: [packBits(w.fog[0]), packBits(w.fog[1])],
     units: w.units.filter((u) => u.alive).map((u) => [u.id, typeIndex.get(u.type.id)!, u.side, r2(u.x), r2(u.y), r2(u.hp / u.type.hp), r2(u.facing), u.squad]),
-    proj: w.projectiles.map((p) => [r2(p.x), r2(p.y), p.side]),
-    shots: shots.map((s) => [r2(s.x1), r2(s.y1), r2(s.x2), r2(s.y2), s.side]),
+    proj: w.projectiles.map((p) => [r2(p.x), r2(p.y), p.side, r2(shellHeight(p))]),
+    shots: shots.map((s) => [r2(s.x1), r2(s.y1), r2(s.x2), r2(s.y2), s.side, s.fx ?? 0, r2(s.r ?? 0)]),
     squads: w.squads.filter((s) => s.alive).map((s) => [
       s.id, s.side, r2(s.cx), r2(s.cy), SQUAD_STATES.indexOf(s.state), ORDER_KINDS.indexOf(s.order.kind), r2(s.order.x), r2(s.order.y), typeIndex.get(s.type.id)!, DEPLOY_STATES.indexOf(s.deploy),
     ]),
@@ -118,4 +118,11 @@ export function unpackBits(b64: string, n: number): Uint8Array {
   const bin = atob(b64), out = new Uint8Array(n);
   for (let i = 0; i < n; i++) out[i] = (bin.charCodeAt(i >> 3) >> (i & 7)) & 1;
   return out;
+}
+
+/** Viewer height of a shell in flight: artillery lobs (peak a quarter of the range, capped), direct-fire shells fly flat at gun height. */
+function shellHeight(p: Projectile): number {
+  if (p.type.role !== 'artillery') return 2.2;
+  const f = 1 - Math.hypot(p.tx - p.x, p.ty - p.y) / Math.max(p.d0, 1), peak = Math.min(p.d0 * 0.25, 25);
+  return 2.2 + 4 * peak * f * (1 - f);
 }

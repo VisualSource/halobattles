@@ -87,7 +87,6 @@ export interface Squad {
   cx: number;
   cy: number;
   hpFrac: number;
-  autoRetreated: boolean;
   groupSpeed: number; // squads ordered together travel at the slowest one's speed
   deploy: DeployState; // lockdown (artillery): fires only when 'deployed', can't move unless 'mobile'
   deployT: number; // seconds left of deploying / packing
@@ -116,9 +115,11 @@ export interface Projectile {
   ty: number;
   side: Side;
   type: UnitType;
+  d0: number; // distance at launch (viewers draw artillery arcs from it)
 }
 
-export interface Shot { x1: number; y1: number; x2: number; y2: number; side: Side }
+/** fx (viewers only): 0 instant hit, 1 shell launched (x1,y1 gun, x2,y2 aim point), 2 shell landed at x2,y2 with splash r */
+export interface Shot { x1: number; y1: number; x2: number; y2: number; side: Side; fx?: 1 | 2; r?: number }
 
 export interface ArmySpec { type: string; squads: number }
 

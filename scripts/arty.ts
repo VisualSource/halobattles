@@ -16,7 +16,7 @@ for (let seed = 1; seed <= n; seed++) {
       if (!u.alive && !died.has(u.id)) died.set(u.id, w.tick / TICK_HZ);
       const foes = w.units.filter((e) => e.alive && e.side !== u.side).map((e) => Math.hypot(e.x - u.x, e.y - u.y));
       if (u.alive && foes.length && u.cooldown > cd[i] + 0.1) { shots++; fireDist += Math.min(...foes); }
-      if (u.alive && foes.length) { aliveTicks++; if (Math.min(...foes) < 15) closeTicks++; }
+      if (u.alive && foes.length) { aliveTicks++; if (Math.min(...foes) < u.type.minRange) closeTicks++; }
     });
   }
   if (w.winner === 0 || w.winner === 1) wins[w.winner]++;

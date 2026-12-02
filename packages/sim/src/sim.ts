@@ -1,5 +1,5 @@
 import { canHit, mult, shotDamage } from './combat.ts';
-import { AUTO_RETREAT_HP, DT, ENGAGE_PAD, REINFORCE_CLEAR_R, ZONE_SIGHT, START_CREDITS, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, income, popCap, squadCost } from './data.ts';
+import { DT, ENGAGE_PAD, REINFORCE_CLEAR_R, ZONE_SIGHT, START_CREDITS, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, income, popCap, squadCost } from './data.ts';
 import { FLOW_DIR_X, FLOW_DIR_Y, FlowCache, distanceField, groundDist } from './flow.ts';
 import { cellIndex, isBlocked, nearestOpen } from './map.ts';
 import { rng } from './rng.ts';
@@ -80,7 +80,7 @@ function addSquad(w: World, side: Side, type: UnitType, p: Vec, starting = true)
   const s: Squad = {
     id: w.squads.length, side, type, units: [], order: { kind: 'none', x: p.x, y: p.y, target: -1 },
     stance: 'aggressive', anchorX: p.x, anchorY: p.y, state: 'idle', engage: -1,
-    cx: p.x, cy: p.y, hpFrac: 1, autoRetreated: false, alive: true, groupSpeed: Infinity, deploy: 'mobile', deployT: 0,
+    cx: p.x, cy: p.y, hpFrac: 1, alive: true, groupSpeed: Infinity, deploy: 'mobile', deployT: 0,
   };
   const per = Math.ceil(Math.sqrt(type.squadSize)), rows = Math.ceil(type.squadSize / per), sp = type.radius * 2 + 3;
   for (let i = 0; i < type.squadSize; i++) {
@@ -264,7 +264,7 @@ function updateSquads(w: World): void {
     alive.set(s, n);
   }
   for (const [s, n] of alive) {
-    // lockdown: any order to move (incl. the automatic low-hp retreat) packs up first; timers run
+    // lockdown: any order to move packs up first; timers run
     if (s.type.deployTime) {
       const k0 = s.order.kind;
       if ((s.deploy === 'deployed' || s.deploy === 'deploying') && (k0 === 'move' || k0 === 'attackMove' || k0 === 'retreat')) { s.deploy = 'packing'; s.deployT = s.type.deployTime; }
@@ -299,13 +299,6 @@ function updateSquads(w: World): void {
     }
     s.state = k === 'retreat' ? 'retreating' : s.engage >= 0 ? 'engaging' : k === 'none' || k === 'hold' ? 'idle' : 'moving';
 
-    if (s.state === 'engaging' && s.hpFrac < AUTO_RETREAT_HP && !s.autoRetreated) {
-      s.autoRetreated = true;
-      const p = nearestOpen(w.map, w.map.spawns[s.side]);
-      s.order = { kind: 'retreat', x: p.x, y: p.y, target: -1 };
-      s.state = 'retreating';
-      s.engage = -1;
-    }
   }
 }
 
@@ -347,7 +340,10 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
     if (!moved) u.facing = Math.atan2(target.y - u.y, target.x - u.x);
     if (u.windup >= t.windup && u.cooldown <= 0) {
       u.cooldown = t.cooldown;
-      if (t.projectileSpeed > 0) w.projectiles.push({ x: u.x, y: u.y, tx: target.x, ty: target.y, side: u.side, type: t });
+      if (t.projectileSpeed > 0) {
+        w.projectiles.push({ x: u.x, y: u.y, tx: target.x, ty: target.y, side: u.side, type: t, d0: Math.hypot(target.x - u.x, target.y - u.y) });
+        w.shots.push({ x1: u.x, y1: u.y, x2: target.x, y2: target.y, side: u.side, fx: 1, r: t.splash });
+      }
       else {
         dmg[target.id] += shotDamage(t, target.type);
         w.shots.push({ x1: u.x, y1: u.y, x2: target.x, y2: target.y, side: u.side });
@@ -460,6 +456,7 @@ function updateProjectiles(w: World, dmg: Float64Array): void {
     const dx = p.tx - p.x, dy = p.ty - p.y, d = Math.hypot(dx, dy), stepLen = p.type.projectileSpeed * DT;
     if (d > stepLen) { p.x += (dx / d) * stepLen; p.y += (dy / d) * stepLen; return true; }
     const r = Math.max(p.type.splash, 1);
+    w.shots.push({ x1: p.tx, y1: p.ty, x2: p.tx, y2: p.ty, side: p.side, fx: 2, r });
     w.hash.query(p.tx, p.ty, r, (e, d2) => {
       if (e.side === p.side || !canHit(p.type, e.type)) return;
       dmg[e.id] += shotDamage(p.type, e.type) * (1 - 0.5 * Math.sqrt(d2) / r);
