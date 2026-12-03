@@ -1,4 +1,4 @@
-import type { MapDef, Vec, ZoneDef } from './types.ts';
+import type { MapDef, Side, Vec, ZoneDef } from './types.ts';
 
 type Rect = [c0: number, r0: number, c1: number, r1: number]; // inclusive cells
 
@@ -76,6 +76,11 @@ export function isBlocked(m: MapDef, x: number, y: number): boolean {
 }
 
 /** Nearest open point (cell centre if p is blocked), clamped to the map. */
+/** Where a side's drop ships enter: its own map edge, level with its HQ (mirrored). */
+export function dropEntry(m: MapDef, side: Side): Vec {
+  return { x: side === 0 ? 2 : m.width - 2, y: m.spawns[side].y };
+}
+
 export function nearestOpen(m: MapDef, p: Vec): Vec {
   const x = Math.min(m.width - 1, Math.max(1, p.x));
   const y = Math.min(m.height - 1, Math.max(1, p.y));

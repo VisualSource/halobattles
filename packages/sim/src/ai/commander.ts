@@ -1,6 +1,6 @@
 import { canHit, mult } from '../combat.ts';
-import { REINFORCE_CLEAR_R, START_CREDITS, TICK_HZ, UNIT_BY_ID, UNIT_TYPES, income, popCap, squadCost } from '../data.ts';
-import { cellIndex, isBlocked, nearestOpen } from '../map.ts';
+import { DROP_CAP, REINFORCE_CLEAR_R, TICK_HZ, UNIT_BY_ID, UNIT_TYPES } from '../data.ts';
+import { cellIndex, dropEntry, isBlocked, nearestOpen } from '../map.ts';
 import { safePath, threatGrid, type Threat } from './threat.ts';
 import { distanceField, stepToward } from '../flow.ts';
 import type { Command, EnemyView, MapDef, OrderKind, Side, SideView, SquadView, UnitType, Vec, Zone } from '../types.ts';
@@ -70,6 +70,7 @@ const SCOUT_HUNT = 1.5; // only hunt enemy scouts with a clear edge; even scout 
 const SCOUT_REST_HP = 0.5;
 const BUY_DIVERSITY = 2; // production: counter value minus this x the share of our army already of that type
 const MIX_TTL = 60 * TICK_HZ; // enemy mix = types seen within this long
+const AA_FRESH = 30 * TICK_HZ; // drop ships avoid paths near enemy anti-air seen within this long
 const CAPTURE_TEAMS = 2; // infantry squads sent off to take zones (only infantry captures)
 const ZONE_DANGER_R = 45; // scouts don't go capture a zone with enemy army remembered this close...
 const ZONE_DANGER_TTL = 30 * TICK_HZ; // ...within this long
@@ -91,7 +92,7 @@ export type Goal = 'advance' | 'gather' | 'hold' | 'attack' | 'retreat';
 
 interface Memory { type: UnitType; x: number; y: number; count: number; hp: number; tick: number }
 interface Force { type: UnitType; count: number; hp: number; w: number }
-interface Desired { key: string; squads: number[]; kind: OrderKind | 'reinforce' | 'deploy'; x: number; y: number; target?: number; typeId?: string; zone?: number; deploy?: boolean; label: string }
+interface Desired { key: string; squads: number[]; kind: OrderKind | 'land' | 'drop' | 'deploy'; cargo?: string[]; x: number; y: number; target?: number; typeId?: string; zone?: number; deploy?: boolean; label: string }
 
 export interface Intent { goal: Goal; ratio: number; commit: number; target: Vec | null; squads: Record<number, string>; enemyEst?: number }
 
@@ -118,7 +119,6 @@ export class Commander {
   zoneProgress: number[] = []; // last think's zone progress, to see a zone being swung away
   flankWhy = ''; // why the flank went in: staged | timeout | flank pressed
   searchIdx = 0;
-  enemyBank = START_CREDITS; // what the enemy could have spent on reinforcements: start credits + income of zones it holds
   lastBuy = -Infinity;
   probeUntil = -Infinity; // stand-off probe in progress until this tick
   eField: Int8Array | null = null; // walking directions towards the enemy's remembered position (cached per cell)
@@ -149,22 +149,14 @@ export class Commander {
 
     const m = v.map, home = m.spawns[v.side], enemyHome = m.spawns[1 - v.side];
 
-    // how strong: starting roster + estimated purchases - every kill in our kill feed, counted together. (Subtracting
+    // how strong: their whole starting army (field + reserve, public before battle) - every kill in our kill feed, together. (Subtracting
     // kills from the starting roster alone, clamped at 0, lost every kill of a reinforcement, so estimates only grew
     // and both sides' ratios slid until nobody attacked.)
     const count: Record<string, number> = { ...v.enemyRoster };
-    if (v.zones.length) {
-      // reinforcements are unseen: assume they spent what they could have (start credits + income of zones they
-      // publicly hold), spread over the mix we've seen lately (they counter-build too; the starting roster until we've
-      // seen any). Spreading over the starting mix forever made both bots mass rockets against vehicles nobody built
-      this.enemyBank += income(v.zones, (1 - v.side) as Side) * dt;
-      const mix: Record<string, number> = {};
-      for (const mm of this.memory.values()) if (v.tick - mm.tick < MIX_TTL) mix[mm.type.id] = (mix[mm.type.id] ?? 0) + mm.count;
-      const basis = Object.keys(mix).length ? mix : v.enemyRoster;
-      let mixCost = 0;
-      for (const [id, n] of Object.entries(basis)) mixCost += n * UNIT_BY_ID.get(id)!.cost;
-      for (const [id, n] of Object.entries(basis)) count[id] = (count[id] ?? 0) + this.enemyBank * (n / mixCost);
-    }
+    // extras from orbit are hidden until seen: types we've seen more of than their roster could explain count as seen
+    const seen: Record<string, number> = {};
+    for (const mm of this.memory.values()) if (v.tick - mm.tick < MIX_TTL) seen[mm.type.id] = (seen[mm.type.id] ?? 0) + mm.count;
+    for (const [id, n] of Object.entries(seen)) count[id] = Math.max(count[id] ?? 0, n + (v.enemyKills[id] ?? 0));
     let deficit = 0, left = 0; // kills of types we didn't expect come off everything else, by value
     for (const [id, k] of Object.entries(v.enemyKills)) count[id] = (count[id] ?? 0) - k;
     for (const [id, n] of Object.entries(count)) if (n < 0) deficit -= n * UNIT_BY_ID.get(id)!.cost; else left += n * UNIT_BY_ID.get(id)!.cost;
@@ -173,13 +165,9 @@ export class Commander {
       const type = UNIT_BY_ID.get(id)!, c = n * Math.max(0, 1 - deficit / Math.max(left, 1));
       if (c > 0) theirs.push({ type, count: c, hp: c * type.hp, w: 1 });
     }
-    if (v.zones.length) { // never more squads than their zones allow
-      const squads = theirs.reduce((a, f) => a + f.count / f.type.squadSize, 0), cap = popCap(v.zones, (1 - v.side) as Side);
-      if (squads > cap) for (const f of theirs) { f.count *= cap / squads; f.hp = f.count * f.type.hp; }
-    }
-    // wiped out but still holding zones: production only (returning before this left a side that could rebuild idle)
+    // wiped out but still able to land troops: deployment only (returning before this left a side that could rebuild idle)
     if (!v.own.length) {
-      const buy = this.production(v, theirs, home);
+      const buy = this.deployment(v, theirs, home);
       return buy ? this.emit(v, [buy]) : [];
     }
     // enemy scouts are not the enemy army: they must not halt our advance or drag the army around,
@@ -196,12 +184,8 @@ export class Commander {
     const ePos = ew > 0 ? { x: ex / ew, y: ey / ew } : null;
     // health-blind on both sides, so the two commanders' ratios are reciprocal and one of them can commit
     const mine: Force[] = v.own.map((s) => { const type = UNIT_BY_ID.get(s.typeId)!; return { type, count: s.count, hp: s.count * type.hp, w: 1 }; });
-    // our unspent credits count too, at our own mix: the enemy estimate assumes they spend everything, so saving up for a
-    // pick made us feel weaker by the second and both sides of a perfect mirror waited forever
-    if (v.zones.length && v.credits > 0) {
-      const value = mine.reduce((a, f) => a + f.count * f.type.cost, 0);
-      if (value > 0) for (const f of [...mine]) { const add = (v.credits * f.count) / value; f.count += add; f.hp = f.count * f.type.hp; }
-    }
+    // our reserve counts too, as theirs does in our estimate of them (their roster includes it)
+    for (const [id, n] of Object.entries(v.reserve)) if (n > 0) { const type = UNIT_BY_ID.get(id)!, c = n * type.squadSize; mine.push({ type, count: c, hp: c * type.hp, w: 1 }); }
     const ratio = theirs.length ? power(mine, theirs) / Math.max(power(theirs, mine), 1e-6) : Infinity;
 
     // scouts stay scouts and wounded ones rest behind the army, until we're clearly winning: then wounded scouts
@@ -252,9 +236,12 @@ export class Commander {
     const reach = v.enemies.some((e) => isArmy(e.typeId) && army.some((s) => dist(s.cx, s.cy, e.x, e.y) < CONTACT_R + HOLD_RETREAT_PAD));
     if (reach) this.reachTick = v.tick;
     const stillRetreating = !this.cfg.noGoalMemory && this.goal === 'retreat' && v.tick - this.reachTick < HOLD_RETREAT_TICKS && ratio < commit;
-    // at full capacity waiting can't make us bigger while the (pessimistic) enemy estimate keeps growing: a maxed army
-    // attacks and fights it out (losses free capacity to rebuild). Two capped armies held forever otherwise (Bastion seed 2)
-    const maxed = v.zones.length > 0 && v.pop >= v.popCap;
+    // at full cap (or with nothing left to bring down) waiting can't make us bigger: a maxed army attacks and fights it
+    // out (losses free cap to land more). Two capped armies held forever otherwise (Bastion seed 2)
+    const nothingLeft = !Object.values(v.reserve).some((n) => n > 0) && !(v.orbit.ships > 0 && Object.entries(v.orbit.units).some(([id, n]) => n > 0 && UNIT_BY_ID.get(id)!.cls !== 'air'));
+    // ...but while neutral zones are left, taking them raises the cap: expand first (the starting army fills the HQ cap, so
+    // at-cap alone sent both armies straight at each other from second 0 and nobody ever captured a zone)
+    const maxed = v.zones.length > 0 && (v.pop >= v.popCap || nothingLeft) && !v.zones.some((z) => z.owner === -1);
     // a stand-off that waiting hasn't changed in STANDOFF_MAX ends with an attack: hidden reinforcements make both sides'
     // estimates non-reciprocal, and two identical armies each rating itself 0.61 stared at each other until the watchdog
     // (no ratio condition: with hidden reinforcements the ratio itself is what's unreliable; a bad probe retreats as usual)
@@ -378,7 +365,7 @@ export class Commander {
 
     const want: Desired[] = [];
     const labels: Record<number, string> = {};
-    const buy = this.production(v, theirs, ac);
+    const buy = this.deployment(v, theirs, ac);
     if (buy) want.push(buy);
     // anti-trickle: squads far behind join the army instead of walking into the fight alone
     const stragglers = goal === 'attack' || goal === 'hold'
@@ -610,7 +597,7 @@ export class Commander {
       const lockers = v.own.filter((s) => UNIT_BY_ID.get(s.typeId)!.deployTime > 0 && inRange(s));
       const anchored = new Set(lockers.filter((s) => s.deploy === 'deployed' || s.deploy === 'deploying').map((s) => s.id));
       for (const d of want) d.squads = d.squads.filter((id) => !anchored.has(id));
-      for (let i = want.length - 1; i >= 0; i--) if (!want[i].squads.length && want[i].kind !== 'reinforce') want.splice(i, 1);
+      for (let i = want.length - 1; i >= 0; i--) if (!want[i].squads.length && want[i].kind !== 'land' && want[i].kind !== 'drop') want.splice(i, 1);
       for (const s of lockers) if (s.deploy === 'mobile') want.push({ key: `deploy${s.id}`, squads: [s.id], kind: 'deploy', x: s.cx, y: s.cy, deploy: true, label: 'deploy' });
       for (const id of anchored) labels[id] = 'fire';
     }
@@ -620,26 +607,44 @@ export class Commander {
   }
 
   /**
-   * Production: buy what counters what they (probably) have, called in at the owned zone nearest `near` (the army).
-   * Saves up for the best pick rather than settling; one call at a time (the sim validates credits/capacity anyway).
+   * Deployment: bring down what counters what they (probably) have, at the owned zone nearest `near` (the army) with no
+   * enemy close. Reserve first (it lands without a flight); then one drop ship from orbit, only when no enemy anti-air
+   * has been seen near its straight flight path lately. One at a time; the sim validates cap, zone and cargo anyway.
    */
-  private production(v: SideView, theirs: Force[], near: Vec): Desired | null {
-    if (!v.zones.length || v.pop >= v.popCap || v.tick - this.lastBuy <= THINK_TICKS + Math.round((this.cfg.reactionMs / 1000) * TICK_HZ)) return null;
+  private deployment(v: SideView, theirs: Force[], near: Vec): Desired | null {
+    if (!v.zones.length || v.tick - this.lastBuy <= THINK_TICKS + Math.round((this.cfg.reactionMs / 1000) * TICK_HZ)) return null;
+    const free = v.popCap - v.pop;
+    const at = v.zones.filter((z) => z.owner === v.side && !v.enemies.some((e) => dist(e.x, e.y, z.x, z.y) < REINFORCE_CLEAR_R + 5))
+      .sort((a, b) => dist(near.x, near.y, a.x, a.y) - dist(near.x, near.y, b.x, b.y))[0];
+    if (!at || free <= 0) return null;
     const ownSq = v.own.length || 1, share = (id: string) => v.own.filter((s) => s.typeId === id).length / ownSq;
-    const scoutsOwned = v.own.filter((s) => s.role === 'scout').length, artyOwned = v.own.filter((s) => s.role === 'artillery').length;
-    const needInfantry = v.own.filter((s) => s.cls === 'infantry').length < 2;
-    const pick = UNIT_TYPES
-      // keep at least two infantry squads: only infantry captures, and a side can't win without taking zones
-      .filter((t) => !needInfantry || t.cls === 'infantry')
-      .filter((t) => !(t.role === 'scout' && scoutsOwned >= 2) && !(t.role === 'artillery' && artyOwned >= 2))
-      .map((t) => ({ t, score: counterValue(t, theirs) - BUY_DIVERSITY * share(t.id) }))
-      .sort((a, b) => b.score - a.score || a.t.id.localeCompare(b.t.id))[0]?.t;
-    const at = v.zones.map((z, i) => ({ z, i }))
-      .filter(({ z }) => z.owner === v.side && !v.enemies.some((e) => dist(e.x, e.y, z.x, z.y) < REINFORCE_CLEAR_R))
-      .sort((a, b) => dist(near.x, near.y, a.z.x, a.z.y) - dist(near.x, near.y, b.z.x, b.z.y))[0];
-    if (!pick || !at || v.credits < squadCost(pick)) return null;
+    const needInfantry = v.own.filter((s) => s.cls === 'infantry').length < 2; // only infantry captures: keep some
+    const rank = (ids: string[]) => ids.map((id) => UNIT_BY_ID.get(id)!)
+      .map((t) => ({ t, score: counterValue(t, theirs) - BUY_DIVERSITY * share(t.id) + (needInfantry && t.cls === 'infantry' ? 10 : 0) }))
+      .sort((a, b) => b.score - a.score || a.t.id.localeCompare(b.t.id)).map((x) => x.t);
+    const res = rank(Object.keys(v.reserve).filter((id) => v.reserve[id] > 0)).find((t) => t.pop <= free);
+    if (res) {
+      this.lastBuy = v.tick;
+      return { key: `land${v.tick}`, squads: [], kind: 'land', x: at.x, y: at.y, typeId: res.id, label: 'land' };
+    }
+    if (v.orbit.ships < 1) return null;
+    // fill one ship, best first, within its hold and our free cap
+    const cargo: string[] = [], left = { ...v.orbit.units };
+    let room = Math.min(DROP_CAP, free);
+    for (let more = true; more;) {
+      more = false;
+      for (const t of rank(Object.keys(left).filter((id) => left[id] > 0 && UNIT_BY_ID.get(id)!.cls !== 'air'))) {
+        if (t.pop > room) continue;
+        cargo.push(t.id); left[t.id]--; room -= t.pop; more = true;
+        break;
+      }
+    }
+    if (!cargo.length) return null;
+    const from = dropEntry(v.map, v.side);
+    const aaNear = [...this.memory.values()].some((mm) => mm.type.role === 'antiAir' && v.tick - mm.tick < AA_FRESH && segDist(mm.x, mm.y, from, at) < mm.type.range + 10);
+    if (aaNear) return null;
     this.lastBuy = v.tick;
-    return { key: `buy${v.tick}`, squads: [], kind: 'reinforce', x: at.z.x, y: at.z.y, typeId: pick.id, zone: at.i, label: 'buy' };
+    return { key: `drop${v.tick}`, squads: [], kind: 'drop', x: at.x, y: at.y, cargo, label: 'drop' };
   }
 
   /** Spends APM tokens; skips orders that repeat what was already issued. */
@@ -653,7 +658,7 @@ export class Commander {
       if (this.tokens < 1) break;
       this.tokens -= 1;
       this.issued.set(key, { x: d.x, y: d.y, tick: v.tick });
-      out.push({ side: v.side, squads: d.squads, kind: d.kind, x: d.x, y: d.y, target: d.target, typeId: d.typeId, zone: d.zone, deploy: d.deploy, atTick: v.tick + delay });
+      out.push({ side: v.side, squads: d.squads, kind: d.kind, x: d.x, y: d.y, target: d.target, typeId: d.typeId, cargo: d.cargo, deploy: d.deploy, atTick: v.tick + delay });
     }
     return out;
   }
@@ -747,4 +752,11 @@ function centroid(ss: SquadView[]): Vec {
 
 function dist(ax: number, ay: number, bx: number, by: number): number {
   return Math.hypot(ax - bx, ay - by);
+}
+
+/** Distance from (x, y) to the segment a-b. */
+function segDist(x: number, y: number, a: Vec, b: Vec): number {
+  const dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+  const t = l2 ? Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / l2)) : 0;
+  return Math.hypot(x - (a.x + t * dx), y - (a.y + t * dy));
 }

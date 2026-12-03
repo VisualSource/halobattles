@@ -29,7 +29,8 @@ export interface BattleReport {
 }
 
 export interface SideReport {
-  bought: Record<string, number>; // squads bought by type
+  deployed: Record<string, number>; // squads brought down during the battle (reserve landings, drop ships) by type
+  shipsLost: number; // drop ships shot down with their cargo
   lost: Record<string, number>; // units lost by type
   valueLost: number;
   dealtBy: Record<string, number>; // damage aimed by our unit type (overkill included)
@@ -54,7 +55,7 @@ export class Recorder {
   private lastGoal: [string, string] = ['', ''];
   private owners: (Side | -1)[];
   private seenSquads: number;
-  private bought: [Record<string, number>, Record<string, number>] = [{}, {}];
+  private deployed: [Record<string, number>, Record<string, number>] = [{}, {}];
   private orders = new Map<number, { x: number; y: number; t: number }[]>(); // per squad: last distinct order targets
   private alive: boolean[];
   private lossBuckets = new Map<number, { side: Side; value: number; types: Record<string, number> }>();
@@ -75,7 +76,7 @@ export class Recorder {
     // purchases: squads created after the start
     for (; this.seenSquads < w.squads.length; this.seenSquads++) {
       const s = w.squads[this.seenSquads];
-      this.bought[s.side][s.type.id] = (this.bought[s.side][s.type.id] ?? 0) + 1;
+      this.deployed[s.side][s.type.id] = (this.deployed[s.side][s.type.id] ?? 0) + 1;
     }
     // deaths, bucketed per 10 s per side by value
     for (let i = 0; i < w.units.length; i++) {
@@ -143,7 +144,7 @@ export class Recorder {
       for (const u of w.units) if (u.side === sd && !u.alive) { lost[u.type.id] = (lost[u.type.id] ?? 0) + 1; valueLost += u.type.cost; }
       const secs = (r: Record<string, number>) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Math.round(v / TICK_HZ)]));
       return {
-        bought: this.bought[sd], lost, valueLost,
+        deployed: this.deployed[sd], shipsLost: w.shipsLost[sd], lost, valueLost,
         dealtBy: roundAll(w.dealtBy[sd]), takenBy: roundAll(w.takenBy[sd]),
         goalSeconds: secs(this.goalTicks[sd]), idleAtHomeSeconds: Math.round(this.homeTicks[sd] / TICK_HZ),
         zonesHeldEnd: w.zones.filter((z) => z.owner === sd).length,
@@ -166,8 +167,8 @@ export function reportText(r: BattleReport): string {
   for (const sd of [0, 1] as Side[]) {
     const s = r.sides[sd];
     L.push('');
-    L.push(`SIDE ${sd} (${r.players[sd]}): lost ${s.valueLost} cr of units, ${s.zonesHeldEnd} zones at the end`);
-    L.push(`  bought  ${list(s.bought) || '-'}`);
+    L.push(`SIDE ${sd} (${r.players[sd]}): lost ${s.valueLost} unit value, ${s.zonesHeldEnd} zones at the end`);
+    L.push(`  landed  ${list(s.deployed) || '-'}${s.shipsLost ? ` · ${s.shipsLost} drop ship(s) shot down` : ''}`);
     L.push(`  lost    ${list(s.lost) || '-'}`);
     L.push(`  damage dealt by  ${list(s.dealtBy) || '-'}`);
     L.push(`  damage taken by  ${list(s.takenBy) || '-'}`);

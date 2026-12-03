@@ -1,6 +1,6 @@
 export type Side = 0 | 1;
 export type UnitClass = 'infantry' | 'vehicle' | 'air';
-export type Role = 'line' | 'scout' | 'artillery' | 'antiVehicle' | 'antiAir';
+export type Role = 'line' | 'scout' | 'artillery' | 'antiVehicle' | 'antiAir' | 'transport';
 export type Stance = 'aggressive' | 'defensive' | 'holdFire';
 export type OrderKind = 'move' | 'attackMove' | 'attack' | 'hold' | 'retreat';
 
@@ -26,6 +26,7 @@ export interface UnitType {
   projectileSpeed: number; // m/s, 0 = instant hit
   squadSize: number;
   cost: number;
+  pop: number; // field-cap population per squad (HW2-style)
   deployTime: number; // s to lock down (and to pack up again); > 0 = must be deployed to fire and can't move deployed
 }
 
@@ -97,13 +98,13 @@ export interface Squad {
 export interface Command {
   side: Side;
   squads: number[];
-  kind: OrderKind | 'stance' | 'reinforce' | 'deploy';
+  kind: OrderKind | 'stance' | 'land' | 'drop' | 'deploy';
   x?: number;
   y?: number;
   target?: number; // squad id for 'attack'
   stance?: Stance;
-  typeId?: string; // 'reinforce': unit type to call in
-  zone?: number; // 'reinforce': index of an owned zone to call it in at
+  typeId?: string; // 'land': reserve squad type to bring down at (x, y), inside an owned zone
+  cargo?: string[]; // 'drop': orbit squad types for one drop ship (ground only, DROP_CAP population) to (x, y)
   deploy?: boolean; // 'deploy': true = lock down (stops the squad), false = pack up
   atTick?: number; // execute at this tick (reaction delay); default now
 }
@@ -151,7 +152,14 @@ export interface SideView {
   enemyRoster: Record<string, number>; // enemy starting units per type (known before battle, as in EaW)
   enemyKills: Record<string, number>; // enemy units this side killed (kill feed; humans get it in the UI too)
   zones: Zone[]; // ownership and capture progress are public (map icons in EaW)
-  credits: number;
-  pop: number; // own squads alive
-  popCap: number; // own reinforcement capacity, in squads
+  reserve: Record<string, number>; // own squads per type waiting to land (part of the army we brought)
+  orbit: { ships: number; units: Record<string, number> }; // own drop ships and squads per type in orbit
+  pop: number; // own field population, incl. landings and drop ships under way
+  popCap: number; // own field cap (POP per owned zone)
 }
+
+/** A squad (or a drop ship's cargo) coming down at a zone: untouchable, visible to both sides, active when t reaches 0. */
+export interface Landing { side: Side; x: number; y: number; typeIds: string[]; t: number; ship: boolean }
+
+/** A drop ship crossing the map from its side's edge; `back`: turning back to orbit (its zone was lost or contested). */
+export interface Ship { id: number; side: Side; x: number; y: number; tx: number; ty: number; cargo: string[]; hp: number; dmg: number; back: boolean }

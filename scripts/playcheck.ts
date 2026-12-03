@@ -17,7 +17,7 @@ ws.onopen = async () => {
   await wait(600);
   check('role: side 0, human vs normal', role?.side === 0 && role.players[0] === 'human' && role.players[1] === 'normal');
   check('no bot intents sent to a player (own bot off, enemy bot private)', snap.intents[0] === null && snap.intents[1] === null);
-  check('enemy credits and fog not sent', snap.econ[1][0] === -1 && snap.fog[1] === '');
+  check('enemy pop, pools and fog not sent', snap.econ[1][0] === -1 && snap.pools[1] === null && snap.fog[1] === '');
   const fog = unpackBits(snap.fog[0], init.map.cols * init.map.rows), cell = init.map.cell;
   const enemies = snap.units.filter((u: any) => u[2] === 1);
   check(`every enemy unit sent is inside side 0's vision (${enemies.length} sent)`, enemies.every((u: any) => fog[Math.floor(u[4] / cell) * init.map.cols + Math.floor(u[3] / cell)] === 1));

@@ -202,7 +202,7 @@ Decided 2026-12-01: zones give **reinforcements**; capture is **EaW-style**. Map
   - Capture: **only infantry captures** (EaW; decided 2026-12-01). One side's infantry, with no enemy unit present, swings the zone at 1/`ZONE_CAPTURE_S` (8 s) per second, so neutral to owned takes 4 s and enemy to owned takes 8 s.
   - Ground units of both sides present block it (vehicles included, aircraft not). Otherwise it drifts back to its owner.
   - Ownership and progress are public.
-- **Economy** (public rules in `data.ts`):
+- **Economy** (public rules in `data.ts`; *replaced 2026-12-03 by Deployment below*):
   - Income: 8 credits/s for a home zone, 4 for others. Starting credits: 600.
   - Capacity: 8 squads per home zone, 3 per other zone.
   - Economy maps start with `STARTER_ARMY` (6 squads).
@@ -453,6 +453,28 @@ Seed 1 now: the losing side fights for 11:37 instead of 7:21, and spends 0:50 in
 - Both bots buy mostly rocket troopers (about 20 of 35 buys) against mostly infantry.
 - The enemy estimate runs pessimistic (thinks 0.2 when it's 0.6).
 - Both sides "gather" for the first 1.5–2 minutes on bastion.
+
+### Deployment: unit cap, reserve and drop ships (decided 2026-12-03, replaces credits)
+
+EaW-style: you bring an army to the battle, and the cap decides how much of it can be on the field. **Credits and buying are gone** (maybe reused later for fortifications). This replaces the economy part of "Phase 2 start" above; zones and capture are unchanged.
+
+- **Cap:** population per squad (`UnitType.pop`): marine 3, rocket 3, warthog 4, hornet 4, wolverine 4, artillery 6, scorpion 7. The HQ gives 40 and each other owned zone +10 (`POP`). There are no upgrades. A damaged squad counts in full until it's wiped out. Cap is reserved when a deployment is ordered. If cap drops below what's on the field, nothing leaves, but nothing more can come down.
+- **Starting army** (free to bring, public before battle). It fills the HQ cap in list order; the rest waits in the **reserve**.
+- **Reserve landing** (`land` command {typeId, x, y}). It lands inside an owned zone's radius, with no enemy within 30 m when ordered. It takes `LAND_S` (5 s); both sides see a marker, and it can't be hurt. Ground units come down by a ship that sinks in and rises out; air units fly down. It finishes even if enemies arrive meanwhile.
+- **Orbit** (extras moved in from the galaxy map). A mirrored per-map schedule (`DEFAULT_ARRIVALS`: at 2:30, 2 ships plus a scorpion, marine and rocket) puts units and **drop ships** in orbit. These stay hidden from the enemy until seen.
+  - Each ship makes one delivery (`drop` command {cargo, x, y}). A ship holds up to `DROP_CAP` (7) population of ground units, enough for one scorpion, and still needs free field cap. Air in orbit can never come down.
+  - A ship enters from its side's own map edge behind the HQ (`dropEntry`) and flies straight to the point, under fog. Only anti-air can hit it while it crosses (240 hp; one AA squad right under the path leaves it at a third, two bring it down). A ship shot down loses its cargo.
+  - If the zone is lost or contested by the time the ship arrives, it turns back to orbit unused, and its cap is released.
+- **Out:** a side is out with nothing on the field (no landings or ships under way either) and no way to deploy: no zone, or no reserve and no usable orbit delivery. There is no recall to the pool.
+
+**Bot** (same rules): it lands from the reserve when cap frees up, picking counters, at the owned zone nearest its army that has no enemy close. When the reserve is empty it fills one drop ship, best counters first. It only sends it if no enemy anti-air was seen within the last 30 s near the straight path. The enemy estimate is their whole starting roster (field + reserve), plus types seen beyond it, minus kills. Our own reserve counts toward our strength.
+- **Fix found on the way:** at cap, "maxed" made the bot attack. Since the starting army fills the HQ cap, both armies marched at each other from second 0 and nobody ever took a zone. Now an army is only maxed once no neutral zones are left, because expanding raises the cap.
+- Measured (bastion, 20 seeds): 10/10 split, 0 stalls, zones 3/3 by 1:00. Each side lands 6–7 squads (its whole reserve plus both ships), and no drop ship has been shot down yet, because bots fly from their own edge to their own zones. The jitter-free bastion mirror now diverges at tick 147: a marine stepping exactly onto a grid-cell edge (x = 72.0). They re-sync the next tick; it's a tie artifact, not bot asymmetry.
+
+**UI:** the 3D Reserves bar replaces the buy bar.
+- Reserve: click a type, then left-click inside an owned zone.
+- Orbit: click "Drop ship", add cargo up to 7, Send, then left-click the point.
+- The bar shows free cap and greys out anything that won't fit. Landings are rings with the ship sinking and rising; ships in flight are boxes. The 2D view draws both, and both panels show pop/cap.
 
 ## Match end
 

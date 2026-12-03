@@ -54,9 +54,9 @@ function updatePanel(m: SnapMsg): void {
   for (const side of [0, 1]) {
     const it = m.intents[side];
     const alive = m.units.filter((u) => u[2] === side).length;
-    const [credits, pop, cap] = m.econ[side] ?? [0, 0, 0];
+    const [pop, cap] = m.econ[side] ?? [0, 0];
     $(`side${side}`).innerHTML = `<b>Side ${side}</b> (${init?.bots[side]}) · ${alive} units` +
-      (init?.map.zones.length ? ` · ${m.zones.filter((z) => z[0] === side).length} zones · ${credits} cr · squads ${pop}/${cap}` : '') + '<br>' +
+      (init?.map.zones.length ? ` · ${m.zones.filter((z) => z[0] === side).length} zones · pop ${pop < 0 ? '?' : pop}/${cap}` : '') + '<br>' +
       (it ? `goal <b>${it.goal}</b> · power ratio ${fmt(it.ratio)} / commit ${it.commit.toFixed(2)}` : '');
   }
   $('log').textContent = m.log.join('\n');
@@ -96,6 +96,8 @@ function frame(): void {
     }
     if (z.home !== undefined) { ctx.fillStyle = '#ffffffaa'; ctx.font = '5px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('HQ', z.x, z.y); }
   });
+  for (const [x, y, side] of cur.landings) { ctx.strokeStyle = SIDE_COLOR[side]; ctx.lineWidth = 1; ctx.setLineDash([2, 2]); ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]); }
+  for (const [, x, y, side] of cur.ships) { ctx.fillStyle = SIDE_COLOR[side]; ctx.fillRect(x - 2.5, y - 4, 5, 8); }
   const fog = fogSide >= 0 ? unpackBits(cur.fog[fogSide], map.cols * map.rows) : null;
   const seen = (x: number, y: number) => !fog || fog[Math.min(map.rows - 1, Math.floor(y / map.cell)) * map.cols + Math.min(map.cols - 1, Math.floor(x / map.cell))] === 1;
 

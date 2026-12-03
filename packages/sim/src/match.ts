@@ -1,5 +1,5 @@
 import { Commander, type BotConfig } from './ai/commander.ts';
-import { DEFAULT_ARMY, STARTER_ARMY, TICK_HZ } from './data.ts';
+import { DEFAULT_ARMY, DEFAULT_ARRIVALS, TICK_HZ, type Arrival } from './data.ts';
 import { MAPS } from './map.ts';
 import { createWorld, stateHash, step, type World } from './sim.ts';
 import type { ArmySpec, Command } from './types.ts';
@@ -12,6 +12,7 @@ export interface MatchSetup {
   bots: [BotConfig, BotConfig];
   jitter?: number; // spawn jitter in m; 0 = perfectly mirrored start
   sandbox?: boolean; // empty map, both bots off, no win condition, free spawning
+  arrivals?: Arrival[]; // orbit schedule (maps with zones; default DEFAULT_ARRIVALS)
 }
 
 /** human[side] = a person controls that side: its bot doesn't think (the person's commands come in as `extra`). */
@@ -22,8 +23,8 @@ export function createMatch(o: MatchSetup): Match {
   if (!mapFn) throw new Error(`unknown map ${o.map}`);
   return {
     world: (() => {
-      const map = mapFn(), army = map.zones.length ? STARTER_ARMY : DEFAULT_ARMY;
-      const w = createWorld({ map, seed: o.seed, armies: o.sandbox ? [[], []] : o.armies ?? [army, army], jitter: o.jitter });
+      const map = mapFn(), arrivals = o.sandbox || !map.zones.length ? [] : o.arrivals ?? DEFAULT_ARRIVALS;
+      const w = createWorld({ map, seed: o.seed, armies: o.sandbox ? [[], []] : o.armies ?? [DEFAULT_ARMY, DEFAULT_ARMY], jitter: o.jitter, arrivals });
       w.sandbox = !!o.sandbox;
       return w;
     })(),

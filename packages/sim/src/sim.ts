@@ -1,10 +1,10 @@
 import { canHit, mult, shotDamage } from './combat.ts';
-import { DT, ENGAGE_PAD, REINFORCE_CLEAR_R, ZONE_SIGHT, START_CREDITS, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, income, popCap, squadCost } from './data.ts';
+import { DROP_CAP, DROP_SHIP, DT, ENGAGE_PAD, LAND_S, REINFORCE_CLEAR_R, ZONE_SIGHT, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, popCap, type Arrival } from './data.ts';
 import { FLOW_DIR_X, FLOW_DIR_Y, FlowCache, distanceField, groundDist } from './flow.ts';
-import { cellIndex, isBlocked, nearestOpen } from './map.ts';
+import { cellIndex, dropEntry, isBlocked, nearestOpen } from './map.ts';
 import { rng } from './rng.ts';
 import { SpatialHash } from './spatial.ts';
-import type { ArmySpec, Command, MapDef, Projectile, Shot, Side, Squad, Stance, Unit, UnitType, Vec, Zone } from './types.ts';
+import type { ArmySpec, Command, Landing, MapDef, Projectile, Ship, Shot, Side, Squad, Stance, Unit, UnitType, Vec, Zone } from './types.ts';
 
 export interface World {
   tick: number;
@@ -31,14 +31,19 @@ export interface World {
   roster: [Record<string, number>, Record<string, number>]; // starting units per type: public pre-battle info
   kills: [Record<string, number>, Record<string, number>]; // [side] = enemy units that side killed (its kill feed)
   zones: Zone[];
-  credits: [number, number];
+  reserve: [Record<string, number>, Record<string, number>]; // squads per type waiting to land (brought, over the cap)
+  orbit: [{ ships: number; units: Record<string, number> }, { ships: number; units: Record<string, number> }];
+  arrivals: Arrival[]; // orbit schedule (both sides)
+  landings: Landing[];
+  ships: Ship[]; // drop ships crossing the map
+  shipsLost: [number, number];
   log: string[];
   sandbox: boolean; // free spawning, no win condition (testing by hand)
 }
 
 const STANCES: Stance[] = ['aggressive', 'defensive', 'holdFire'];
 
-export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[], ArmySpec[]]; jitter?: number }): World {
+export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[], ArmySpec[]]; jitter?: number; arrivals?: Arrival[] }): World {
   const m = o.map;
   const w: World = {
     tick: 0, seed: o.seed, rand: rng(o.seed), map: m, units: [], squads: [], projectiles: [],
@@ -48,21 +53,31 @@ export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[],
     winner: null, stalled: false, lastProgress: 0, minGap: Infinity, minZoneGap: [Infinity, Infinity], damageDealt: [0, 0], dealtBy: [{}, {}], takenBy: [{}, {}], log: [],
     roster: [{}, {}], kills: [{}, {}],
     zones: m.zones.map((z) => ({ ...z, owner: z.home ?? -1, progress: z.home === 0 ? 1 : z.home === 1 ? -1 : 0 })),
-    credits: [START_CREDITS, START_CREDITS],
+    reserve: [{}, {}], orbit: [{ ships: 0, units: {} }, { ships: 0, units: {} }], arrivals: o.arrivals ?? [],
+    landings: [], ships: [], shipsLost: [0, 0],
     sandbox: false,
   };
   for (const side of [0, 1] as Side[]) {
     const spawn = m.spawns[side], fwd = side === 0 ? 1 : -1;
-    let i = 0;
+    // maps with zones: the army fills the HQ's cap in list order, the rest starts in reserve (all of it is public)
+    const cap = m.zones.length ? popCap(w.zones, side) : Infinity;
+    let i = 0, used = 0;
     for (const spec of o.armies[side]) {
       const type = UNIT_BY_ID.get(spec.type);
       if (!type) throw new Error(`unknown unit type ${spec.type}`);
-      for (let k = 0; k < spec.squads; k++, i++) {
+      for (let k = 0; k < spec.squads; k++) {
+        if (used + type.pop > cap) {
+          w.reserve[side][type.id] = (w.reserve[side][type.id] ?? 0) + 1;
+          w.roster[side][type.id] = (w.roster[side][type.id] ?? 0) + type.squadSize;
+          continue;
+        }
+        used += type.pop;
         const p = nearestOpen(m, {
           x: spawn.x - fwd * Math.floor(i / 5) * 9 + (w.rand() - 0.5) * (o.jitter ?? 3),
           y: spawn.y + ((i % 5) - 2) * 14 + (w.rand() - 0.5) * (o.jitter ?? 3),
         });
         addSquad(w, side, type, p);
+        i++;
       }
     }
   }
@@ -107,7 +122,8 @@ export function visible(w: World, side: Side, x: number, y: number): boolean {
 
 function applyCommand(w: World, c: Command): void {
   if (c.side !== 0 && c.side !== 1) return;
-  if (c.kind === 'reinforce') { reinforce(w, c); return; }
+  if (c.kind === 'land') { land(w, c); return; }
+  if (c.kind === 'drop') { drop(w, c); return; }
   if (!Array.isArray(c.squads)) return;
   const ss = [...new Set(c.squads)]
     .filter((id) => Number.isInteger(id))
@@ -153,19 +169,87 @@ function applyCommand(w: World, c: Command): void {
   }
 }
 
-/** Call in a squad at an owned zone: needs credits, capacity, and no enemy near the zone. */
-function reinforce(w: World, c: Command): void {
+/** Field population in use: squads alive, plus landings and drop ships under way (their cap is reserved at the order). */
+export function popUsed(w: World, side: Side): number {
+  let n = 0;
+  for (const s of w.squads) if (s.alive && s.side === side) n += s.type.pop;
+  for (const l of w.landings) if (l.side === side) for (const id of l.typeIds) n += UNIT_BY_ID.get(id)!.pop;
+  for (const sh of w.ships) if (sh.side === side && !sh.back) for (const id of sh.cargo) n += UNIT_BY_ID.get(id)!.pop;
+  return n;
+}
+
+/** A landing point must be inside a zone the side owns, with no enemy unit within REINFORCE_CLEAR_R. */
+export function landable(w: World, side: Side, x: number, y: number): boolean {
+  return w.zones.some((z) => z.owner === side && Math.hypot(x - z.x, y - z.y) <= z.r)
+    && !w.units.some((u) => u.alive && u.side !== side && Math.hypot(u.x - x, u.y - y) < REINFORCE_CLEAR_R);
+}
+
+/** Bring a reserve squad down at (x, y): no flight, LAND_S to land (ground units by a ship that appears over the zone). */
+function land(w: World, c: Command): void {
   const type = typeof c.typeId === 'string' ? UNIT_BY_ID.get(c.typeId) : undefined;
-  const z = Number.isInteger(c.zone) ? w.zones[c.zone!] : undefined;
-  if (!type || !z || z.owner !== c.side || w.credits[c.side] < squadCost(type)) return;
-  if (w.squads.filter((s) => s.alive && s.side === c.side).length >= popCap(w.zones, c.side)) return;
-  if (w.units.some((u) => u.alive && u.side !== c.side && Math.hypot(u.x - z.x, u.y - z.y) < REINFORCE_CLEAR_R)) return;
-  w.credits[c.side] -= squadCost(type);
+  if (!type || !((w.reserve[c.side][type.id] ?? 0) > 0) || !Number.isFinite(c.x) || !Number.isFinite(c.y)) return;
+  if (!landable(w, c.side, c.x!, c.y!) || popUsed(w, c.side) + type.pop > popCap(w.zones, c.side)) return;
+  w.reserve[c.side][type.id]--;
   w.commandLog.push(c);
-  // spread arrivals round the zone so drops don't stack (mirrored for side 1)
-  const n = w.squads.filter((s) => s.side === c.side).length; // per side: side 0 applies first, a global count would differ
-  const a = (n * 2.399) % (Math.PI * 2), r = z.r * 0.5;
-  addSquad(w, c.side, type, nearestOpen(w.map, { x: z.x + Math.cos(a) * r * (c.side === 0 ? 1 : -1), y: z.y + Math.sin(a) * r }), false);
+  const p = nearestOpen(w.map, { x: c.x!, y: c.y! });
+  w.landings.push({ side: c.side, x: p.x, y: p.y, typeIds: [type.id], t: LAND_S * TICK_HZ, ship: type.cls !== 'air' });
+}
+
+/** Send one drop ship from orbit with up to DROP_CAP population of ground squads; it crosses the map from our edge. */
+function drop(w: World, c: Command): void {
+  const o = w.orbit[c.side];
+  if (o.ships < 1 || !Array.isArray(c.cargo) || !c.cargo.length || c.cargo.length > DROP_CAP) return;
+  const need: Record<string, number> = {};
+  let pop = 0;
+  for (const id of c.cargo) {
+    const t = typeof id === 'string' ? UNIT_BY_ID.get(id) : undefined;
+    if (!t || t.cls === 'air') return; // drop ships carry ground units only; air in orbit can't come down
+    need[id] = (need[id] ?? 0) + 1;
+    pop += t.pop;
+  }
+  if (pop > DROP_CAP || Object.entries(need).some(([id, n]) => (o.units[id] ?? 0) < n)) return;
+  if (!Number.isFinite(c.x) || !Number.isFinite(c.y) || !landable(w, c.side, c.x!, c.y!)) return;
+  if (popUsed(w, c.side) + pop > popCap(w.zones, c.side)) return;
+  o.ships--;
+  for (const [id, n] of Object.entries(need)) o.units[id] -= n;
+  w.commandLog.push(c);
+  const from = dropEntry(w.map, c.side), to = nearestOpen(w.map, { x: c.x!, y: c.y! });
+  w.ships.push({ id: w.tick * 2 + c.side, side: c.side, x: from.x, y: from.y, tx: to.x, ty: to.y, cargo: [...c.cargo], hp: DROP_SHIP.hp, dmg: 0, back: false });
+}
+
+/** Orbit arrivals, drop ships in flight, and landings that finish this tick. */
+function updateDeployment(w: World): void {
+  for (const a of w.arrivals) if (Math.round(a.at * TICK_HZ) === w.tick) {
+    for (const o of w.orbit) {
+      o.ships += a.ships;
+      for (const [id, n] of Object.entries(a.units)) o.units[id] = (o.units[id] ?? 0) + n;
+    }
+  }
+  const len = DROP_SHIP.speed * DT;
+  w.ships = w.ships.filter((sh) => {
+    const d = Math.hypot(sh.tx - sh.x, sh.ty - sh.y);
+    if (d > len) { sh.x += ((sh.tx - sh.x) / d) * len; sh.y += ((sh.ty - sh.y) / d) * len; return true; }
+    sh.x = sh.tx; sh.y = sh.ty;
+    if (sh.back) { // home: the ship and its cargo are back in orbit, unused
+      w.orbit[sh.side].ships++;
+      for (const id of sh.cargo) w.orbit[sh.side].units[id] = (w.orbit[sh.side].units[id] ?? 0) + 1;
+      return false;
+    }
+    if (landable(w, sh.side, sh.x, sh.y)) { w.landings.push({ side: sh.side, x: sh.x, y: sh.y, typeIds: sh.cargo, t: LAND_S * TICK_HZ, ship: true }); return false; }
+    sh.back = true; // its zone was lost or contested on the way: turn back (its cap is released now)
+    const e = dropEntry(w.map, sh.side);
+    sh.tx = e.x; sh.ty = e.y;
+    return true;
+  });
+  w.landings = w.landings.filter((l) => {
+    if (--l.t > 0) return true;
+    l.typeIds.forEach((id, k) => {
+      // spread the squads round the point so they don't stack (mirrored for side 1)
+      const a = k * 2.399, r = k ? 6 : 0;
+      addSquad(w, l.side, UNIT_BY_ID.get(id)!, nearestOpen(w.map, { x: l.x + Math.cos(a) * r * (l.side === 0 ? 1 : -1), y: l.y + Math.sin(a) * r }), false);
+    });
+    return false;
+  });
 }
 
 const RANK_GROUP = ['front', 'mid', 'back'];
@@ -218,6 +302,7 @@ export function step(w: World, cmds: Command[] = []): void {
   for (const c of due) applyCommand(w, c);
 
   w.shots = [];
+  updateDeployment(w);
   w.hash.rebuild(w.units);
   updateSquads(w);
 
@@ -242,14 +327,28 @@ export function step(w: World, cmds: Command[] = []): void {
       w.kills[killer][u.type.id] = (w.kills[killer][u.type.id] ?? 0) + 1;
     }
   }
+  w.ships = w.ships.filter((sh) => {
+    if (sh.dmg <= 0) return true;
+    total += Math.min(sh.hp, sh.dmg);
+    sh.hp -= sh.dmg; sh.dmg = 0;
+    if (sh.hp > 0) return true;
+    w.shipsLost[sh.side]++; // shot down: the ship and its cargo are gone
+    w.log.push(`t=${(w.tick / TICK_HZ).toFixed(1)}s side ${sh.side} drop ship shot down (${sh.cargo.join(', ')})`);
+    w.shots.push({ x1: sh.x, y1: sh.y, x2: sh.x, y2: sh.y, side: sh.side, fx: 2, r: 4 });
+    return false;
+  });
   const captured = updateZones(w);
   updateFog(w);
   watchdog(w, total + (captured ? 1 : 0)); // a zone changing hands is progress too
 
-  // a side is out with no units left and no zone to call reinforcements in at
+  // a side is out with nothing on the field (or coming down) and nothing it can still bring down: no zone to land at,
+  // or no reserve and no drop ship with ground cargo in orbit
   const alive = [0, 0];
   for (const u of w.units) if (u.alive) alive[u.side]++;
-  const out = [0, 1].map((sd) => !alive[sd] && !w.zones.some((z) => z.owner === sd));
+  for (const x of [...w.landings, ...w.ships]) alive[x.side]++;
+  const canDeploy = (sd: Side) => w.zones.some((z) => z.owner === sd) && (Object.values(w.reserve[sd]).some((n) => n > 0)
+    || (w.orbit[sd].ships > 0 && Object.entries(w.orbit[sd].units).some(([id, n]) => n > 0 && UNIT_BY_ID.get(id)!.cls !== 'air')));
+  const out = ([0, 1] as Side[]).map((sd) => !alive[sd] && !canDeploy(sd));
   if (!w.sandbox && (out[0] || out[1])) w.winner = out[0] && out[1] ? -1 : out[0] ? 1 : 0;
   w.tick++;
 }
@@ -342,7 +441,18 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
     separate(w, u);
   }
 
-  if (target && (!moved || t.fireOnMove)) {
+  const ship = t.role === 'antiAir' && fireAllowed ? w.ships.find((sh) => sh.side !== u.side && Math.hypot(sh.x - u.x, sh.y - u.y) <= t.range && visible(w, u.side, sh.x, sh.y)) : undefined;
+  if (ship && !moved) { // anti-air takes a drop ship over anything else (only it can)
+    u.windup += DT;
+    u.facing = Math.atan2(ship.y - u.y, ship.x - u.x);
+    if (u.windup >= t.windup && u.cooldown <= 0) {
+      u.cooldown = t.cooldown;
+      const hit = shotDamage(t, DROP_SHIP);
+      ship.dmg += hit;
+      w.dealtBy[u.side][t.id] = (w.dealtBy[u.side][t.id] ?? 0) + hit;
+      w.shots.push({ x1: u.x, y1: u.y, x2: ship.x, y2: ship.y, side: u.side });
+    }
+  } else if (target && (!moved || t.fireOnMove)) {
     u.windup += DT; // wind-up only resets when the unit moves
     if (!moved) u.facing = Math.atan2(target.y - u.y, target.x - u.x);
     if (u.windup >= t.windup && u.cooldown <= 0) {
@@ -502,7 +612,6 @@ function updateZones(w: World): boolean {
     else if ((z.owner === 0 && z.progress <= 0) || (z.owner === 1 && z.progress >= 0)) z.owner = -1;
     if (z.owner !== before) { changed = true; w.log.push(`t=${(w.tick / TICK_HZ).toFixed(1)}s zone ${w.zones.indexOf(z)} -> ${z.owner < 0 ? 'neutral' : 'side ' + z.owner}`); }
   }
-  for (const sd of [0, 1] as Side[]) w.credits[sd] += income(w.zones, sd) * DT;
   return changed;
 }
 

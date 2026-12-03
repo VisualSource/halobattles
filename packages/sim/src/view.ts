@@ -1,4 +1,4 @@
-import { visible, type World } from './sim.ts';
+import { popUsed, visible, type World } from './sim.ts';
 import { popCap } from './data.ts';
 import type { Side, SideView } from './types.ts';
 
@@ -21,8 +21,9 @@ export function buildView(w: World, side: Side): SideView {
     enemyRoster: { ...w.roster[1 - side] },
     enemyKills: { ...w.kills[side] },
     zones: w.zones.map((z) => ({ ...z })),
-    credits: w.credits[side],
-    pop: w.squads.filter((s) => s.alive && s.side === side).length,
+    reserve: { ...w.reserve[side] },
+    orbit: { ships: w.orbit[side].ships, units: { ...w.orbit[side].units } },
+    pop: popUsed(w, side),
     popCap: popCap(w.zones, side),
   };
 }

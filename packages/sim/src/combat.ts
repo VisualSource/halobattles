@@ -2,6 +2,7 @@ import { CLASS_MULT, ROLE_MULT, ROLE_RESIST } from './data.ts';
 import type { UnitType } from './types.ts';
 
 export function canHit(a: UnitType, b: UnitType): boolean {
+  if (b.role === 'transport') return a.role === 'antiAir'; // drop ships: only AA can shoot them
   return b.cls === 'air' ? a.hitsAir : a.hitsGround;
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DIFFICULTY, POP, START_CREDITS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, createWorld, mirroredMap, squadCost, step, type World } from '../src/index.ts';
+import { DIFFICULTY, DROP_SHIP, LAND_S, POP, TICK_HZ, ZONE_CAPTURE_S, createWorld, mirroredMap, step, type ArmySpec, type Arrival, type World } from '../src/index.ts';
 
 // 240x160 test field: side 0 home at x 30, side 1 home at x 210, one neutral zone pair at x 100 / 140
 const map = () => mirroredMap('t', 'test', 60, 40, 4, [], { x: 30, y: 80 }, [{ x: 30, y: 80, r: 20, home: 0 }, { x: 100, y: 80, r: 15 }]);
@@ -70,39 +70,98 @@ describe('zone vision', () => {
   });
 });
 
-describe('reinforcements', () => {
-  const reinforce = (w: World, typeId: string, zone = 0) => step(w, [{ side: 0, squads: [], kind: 'reinforce', typeId, zone }]);
+describe('deployment', () => {
+  const army = (type: string, squads: number): ArmySpec[] => [{ type, squads }];
+  const dw = (a: ArmySpec[], b: ArmySpec[], arrivals: Arrival[] = []) => createWorld({ map: map(), seed: 1, jitter: 0, armies: [a, b], arrivals });
+  const field = (w: World, side = 0) => w.squads.filter((s) => s.side === side && s.alive).length;
+  const land = (w: World, typeId: string, x = 30, y = 80) => step(w, [{ side: 0, squads: [], kind: 'land', typeId, x, y }]);
+  const drop = (w: World, cargo: string[], x = 30, y = 80) => step(w, [{ side: 0, squads: [], kind: 'drop', cargo, x, y }]);
 
-  it('calls in a squad at an owned zone and charges for it', () => {
-    const w = world('marine', 'marine'), before = w.squads.length;
-    reinforce(w, 'warthog'); // 300 <= 600 start credits
-    expect(w.squads.length).toBe(before + 1);
-    expect(w.credits[0]).toBeCloseTo(START_CREDITS - squadCost(UNIT_BY_ID.get('warthog')!) + 8 / TICK_HZ, 5);
+  it('the starting army fills the HQ cap in list order, the rest waits in reserve', () => {
+    const w = dw(army('marine', 20), army('marine', 1)); // pop 3 each, home cap 40: 13 fit
+    expect(field(w)).toBe(13);
+    expect(w.reserve[0].marine).toBe(7);
   });
 
-  it('refuses: unaffordable, unowned zone, unknown type, enemy near the zone, over capacity', () => {
-    const w = world('marine', 'marine'), n = () => w.squads.length, before = n();
-    reinforce(w, 'rocket', 0); w.credits[0] = 100; reinforce(w, 'rocket', 0); // first ok (360 of 600), second unaffordable
-    expect(n()).toBe(before + 1);
-    w.credits[0] = 1e6;
-    reinforce(w, 'marine', 2); // neutral zone
-    reinforce(w, 'tank9000', 0);
-    expect(n()).toBe(before + 1);
-    // enemy marines parked on side 0's home
+  it('a reserve squad lands at an owned zone after LAND_S, taking cap from the order on', () => {
+    const w = dw(army('marine', 14), army('marine', 1));
+    w.zones[2].owner = 0; // a second zone: +10 cap
+    land(w, 'marine');
+    expect(w.reserve[0].marine).toBe(0);
+    expect(w.landings.length).toBe(1);
+    expect(field(w)).toBe(13);
+    run(w, LAND_S + 0.1);
+    expect(field(w)).toBe(14);
+  });
+
+  it('refuses landing: outside an owned zone, enemy close, over cap, nothing in reserve', () => {
+    const w = dw([{ type: 'scorpion', squads: 5 }, { type: 'marine', squads: 2 }], army('marine', 1)); // 35 + 3 on field, 1 marine in reserve
+    expect(w.reserve[0].marine).toBe(1);
+    land(w, 'marine', 100, 80); // neutral zone
+    land(w, 'scorpion'); // none in reserve
     const e = w.squads.find((s) => s.side === 1)!;
-    for (const u of e.units) { u.x = 32; u.y = 82; }
-    reinforce(w, 'marine', 0);
-    expect(n()).toBe(before + 1);
+    for (const u of e.units) { u.x = 40; u.y = 80; }
+    land(w, 'marine');
+    expect(w.landings.length).toBe(0);
     for (const u of e.units) { u.x = 210; u.y = 80; }
-    for (let i = 0; i < POP.home + 2; i++) reinforce(w, 'marine', 0);
-    expect(w.squads.filter((s) => s.side === 0 && s.alive).length).toBe(POP.home);
+    land(w, 'marine'); // 38 + 3 > 40
+    expect(w.landings.length).toBe(0);
+    w.squads.find((s) => s.side === 0 && s.type.id === 'scorpion')!.units.forEach((u) => { u.hp = 0; u.alive = false; });
+    step(w);
+    land(w, 'marine'); // a dead scorpion freed 7
+    expect(w.landings.length).toBe(1);
   });
 
-  it('a side with no units but a zone is not out', () => {
-    const w = world('marine', 'marine');
-    for (const u of w.units) if (u.side === 1) u.hp = 0, u.alive = false;
+  it('a drop ship crosses from our edge, lands its cargo, and is used up', () => {
+    const w = dw(army('marine', 1), army('marine', 1), [{ at: 1, ships: 1, units: { scorpion: 1, hornet: 1 } }]);
+    run(w, 1.1);
+    expect(w.orbit[0]).toEqual({ ships: 1, units: { scorpion: 1, hornet: 1 } });
+    drop(w, ['hornet']); // air never comes down
+    drop(w, ['scorpion', 'scorpion']); // only one in orbit (and over the hold)
+    expect(w.ships.length).toBe(0);
+    drop(w, ['scorpion']);
+    expect(w.ships.length).toBe(1);
+    expect(w.orbit[0].ships).toBe(0);
+    expect(w.ships[0].x).toBeLessThan(5); // side 0's own map edge
+    run(w, 30 / DROP_SHIP.speed + LAND_S + 1);
+    expect(w.squads.some((s) => s.side === 0 && s.type.id === 'scorpion' && s.alive)).toBe(true);
+  });
+
+  it('enemy anti-air can shoot a drop ship down, and its cargo is lost', () => {
+    const w = dw(army('marine', 1), army('wolverine', 2), [{ at: 0.05, ships: 1, units: { scorpion: 1 } }]);
+    w.zones[2].owner = 0; // a far zone: a longer flight
+    w.squads.filter((s) => s.side === 1).forEach((s, i) => { // two AA squads right under the flight path, spread out
+      s.anchorX = 50 + i * 8; s.anchorY = 80;
+      s.units.forEach((u, k) => { u.x = s.anchorX + u.slotX; u.y = 80 + u.slotY; void k; });
+    });
+    for (const s of w.squads) if (s.side === 0) s.stance = 'holdFire';
+    run(w, 0.1);
+    drop(w, ['scorpion'], 100, 80);
+    run(w, 100 / DROP_SHIP.speed + LAND_S + 1);
+    expect(w.shipsLost[0]).toBe(1);
+    expect(w.squads.some((s) => s.type.id === 'scorpion')).toBe(false);
+  });
+
+  it('a ship whose zone turns hot on the way turns back to orbit, unused', () => {
+    const w = dw(army('marine', 1), army('marine', 1), [{ at: 0.05, ships: 1, units: { scorpion: 1 } }]);
+    for (const s of w.squads) s.stance = 'holdFire';
+    run(w, 0.1);
+    drop(w, ['scorpion']);
+    for (const u of w.units) if (u.side === 1) { u.x = 32; u.y = 82; } // enemy walks into the zone
+    run(w, 2 * (30 / DROP_SHIP.speed) + 2);
+    expect(w.ships.length).toBe(0);
+    expect(w.orbit[0]).toEqual({ ships: 1, units: { scorpion: 1 } });
+  });
+
+  it('a side is out only when it has nothing on the field and cannot deploy', () => {
+    const w = dw(army('marine', 14), army('marine', 1)); // 1 marine in reserve
+    for (const u of w.units) if (u.side === 0) u.hp = 0, u.alive = false;
     step(w);
-    expect(w.winner).toBeNull(); // side 1 still owns its home
+    expect(w.winner).toBeNull(); // holds its home, has a reserve
+    land(w, 'marine'); run(w, LAND_S + 0.1);
+    for (const u of w.units) if (u.side === 0) u.hp = 0, u.alive = false;
+    step(w);
+    expect(w.winner).toBe(1); // nothing left to bring down
   });
 });
 
@@ -124,7 +183,8 @@ describe('player snapshots', () => {
     expect(s0.units.some((u) => u[2] === 1)).toBe(false); // enemy hidden
     expect(s0.units.filter((u) => u[2] === 0).length).toBe(spec.units.filter((u) => u[2] === 0).length);
     expect(s0.squads.some((s) => s[1] === 1)).toBe(false);
-    expect(s0.econ[1][0]).toBe(-1); // enemy credits hidden
+    expect(s0.econ[1][0]).toBe(-1); // enemy population hidden
+    expect(s0.pools[1]).toBeNull(); // and what they have left to bring down
     expect(s0.fog[1]).toBe(''); // enemy fog hidden
   });
 });

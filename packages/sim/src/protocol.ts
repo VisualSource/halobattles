@@ -1,7 +1,7 @@
 import type { Intent } from './ai/commander.ts';
-import { UNIT_TYPES, popCap } from './data.ts';
+import { TICK_HZ, UNIT_TYPES, popCap } from './data.ts';
 import type { World } from './sim.ts';
-import { visible } from './sim.ts';
+import { popUsed, visible } from './sim.ts';
 import type { Command, Projectile, Shot, Side, UnitType, ZoneDef } from './types.ts';
 
 // Renderer-agnostic wire format. JSON for now.
@@ -35,8 +35,14 @@ export interface SnapMsg {
   intents: [Intent | null, Intent | null];
   /** per zone: [owner (-1 neutral), progress -1..1] */
   zones: number[][];
-  /** per side: [credits, squads, capacity] */
+  /** per side: [population on the field (incl. landings under way), field cap] */
   econ: number[][];
+  /** per side: what it can still bring down (null for the enemy in a player's view: that stays hidden) */
+  pools: ({ reserve: Record<string, number>; orbit: { ships: number; units: Record<string, number> } } | null)[];
+  /** landings under way, public to both sides (EaW: you see the drop coming): [x, y, side, seconds left, ship 0/1] */
+  landings: number[][];
+  /** drop ships crossing the map: [id, x, y, side, turning back 0/1] */
+  ships: number[][];
   /** per side: visibility bitset (cell i = bit i), base64 */
   fog: [string, string];
   winner: number | null;
@@ -91,14 +97,19 @@ export function encodeSnap(w: World, shots: Shot[], intents: [Intent | null, Int
       // enemy squads only by where they are; their orders stay hidden
       squads: full.squads.filter((s) => shownSquads.has(s[0])).map((s) => (s[1] === viewSide ? s : [s[0], s[1], s[2], s[3], 0, 0, s[2], s[3], s[8], s[9]])),
       intents: viewSide === 0 ? [intents[0], null] : [null, intents[1]],
-      econ: full.econ.map((e, sd) => (sd === viewSide ? e : [-1, -1, e[2]])), // capacity follows from public zones
+      econ: full.econ.map((e, sd) => (sd === viewSide ? e : [-1, e[1]])), // the cap follows from public zones
+      pools: full.pools.map((p, sd) => (sd === viewSide ? p : null)),
+      ships: full.ships.filter((s) => s[3] === viewSide || seen(s[1], s[2])),
       fog: viewSide === 0 ? [full.fog[0], ''] : ['', full.fog[1]],
     };
   }
   return {
     t: 'snap', tick: w.tick, speed, paused, winner: w.winner, stalled: w.stalled, intents, log: w.log.slice(-10),
     zones: w.zones.map((z) => [z.owner, r2(z.progress)]),
-    econ: ([0, 1] as const).map((sd) => [Math.floor(w.credits[sd]), w.squads.filter((s) => s.alive && s.side === sd).length, popCap(w.zones, sd)]),
+    econ: ([0, 1] as const).map((sd) => [popUsed(w, sd), popCap(w.zones, sd)]),
+    pools: ([0, 1] as const).map((sd) => ({ reserve: { ...w.reserve[sd] }, orbit: { ships: w.orbit[sd].ships, units: { ...w.orbit[sd].units } } })),
+    landings: w.landings.map((l) => [r2(l.x), r2(l.y), l.side, r2(l.t / TICK_HZ), l.ship ? 1 : 0]),
+    ships: w.ships.map((s) => [s.id, r2(s.x), r2(s.y), s.side, s.back ? 1 : 0]),
     fog: [packBits(w.fog[0]), packBits(w.fog[1])],
     units: w.units.filter((u) => u.alive).map((u) => [u.id, typeIndex.get(u.type.id)!, u.side, r2(u.x), r2(u.y), r2(u.hp / u.type.hp), r2(u.facing), u.squad]),
     proj: w.projectiles.map((p) => [r2(p.x), r2(p.y), p.side, r2(shellHeight(p))]),

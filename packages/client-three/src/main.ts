@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { DEPLOY_STATES, squadCost, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type SnapMsg, type UnitType } from '@rts/sim';
+import { DEPLOY_STATES, DROP_CAP, LAND_S, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type SnapMsg, type UnitType } from '@rts/sim';
 
 // Sim coordinates are (x, y) metres on the ground; three.js uses x right, y up, z = sim y.
 const SIDE_COLOR = [new THREE.Color('#4ea1ff'), new THREE.Color('#ff6a5c')];
@@ -211,9 +211,9 @@ function onSnap(m: SnapMsg): void {
   const t = (m.tick / 20).toFixed(1);
   $('status').textContent = m.winner !== null ? (m.winner === -1 ? `Draw at ${t}s` : `Side ${m.winner} wins at ${t}s`) : `${t}s${m.stalled ? ' — STALLED' : ''}${m.paused ? ' — paused' : ''}`;
   for (const side of [0, 1]) {
-    const it = m.intents[side], [credits, pop, cap] = m.econ[side] ?? [0, 0, 0];
+    const it = m.intents[side], [pop, cap] = m.econ[side] ?? [0, 0];
     $(`side${side}`).innerHTML = `<b>Side ${side}</b> · ${m.units.filter((u) => u[2] === side).length} units` +
-      (init.map.zones.length ? ` · ${m.zones.filter((z) => z[0] === side).length} zones<br>${credits} cr · squads ${pop}/${cap}` : '') +
+      (init.map.zones.length ? ` · ${m.zones.filter((z) => z[0] === side).length} zones<br>pop ${pop < 0 ? '?' : pop}/${cap}` : '') +
       (it ? `<br>goal <b>${it.goal}</b> · ratio ${Number.isFinite(it.ratio) ? it.ratio.toFixed(2) : '∞'}` : '');
   }
   // units: add new, drop dead
@@ -266,6 +266,15 @@ function onSnap(m: SnapMsg): void {
   shotLines.geometry = new THREE.BufferGeometry();
   shotLines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   shotLines.geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  // landings (public) and drop ships (fogged by the server): a ring on the ground, the ship sinking in and rising out
+  for (const o of [...deployFx.children]) deployFx.remove(o);
+  for (const [x, y, side, left, ship] of m.landings) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(5, 6, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: SIDE_COLOR[side], transparent: true, opacity: 0.7 }));
+    ring.position.set(x, 0.2, y);
+    deployFx.add(ring);
+    if (ship) { const h = Math.abs(left - LAND_S / 2) / (LAND_S / 2); shipMesh(x, y, side, 1.5 + h * AIR_H); } // down, unload, up
+  }
+  for (const [, x, y, side] of m.ships) shipMesh(x, y, side, AIR_H + 4);
   const mtx = new THREE.Matrix4();
   projMesh.count = Math.min(m.proj.length, 512);
   for (let i = 0; i < projMesh.count; i++) projMesh.setMatrixAt(i, mtx.makeTranslation(m.proj[i][0], m.proj[i][3] ?? 3, m.proj[i][1])); // artillery shells arc
@@ -405,6 +414,13 @@ function flash(x: number, y: number, size: number, color: string, ms: number, h:
   world.add(f);
   flashes.add(f);
 }
+const deployFx = new THREE.Group(), shipGeo = new THREE.BoxGeometry(5, 2, 9);
+scene.add(deployFx); // not world: that's rebuilt on every new map
+function shipMesh(x: number, y: number, side: number, h: number): void {
+  const s = new THREE.Mesh(shipGeo, new THREE.MeshLambertMaterial({ color: SIDE_COLOR[side] }));
+  s.position.set(x, h, y);
+  deployFx.add(s);
+}
 function ping(x: number, y: number, color: string): void {
   const p = new THREE.Mesh(new THREE.RingGeometry(2, 3, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true }));
   p.position.set(x, 0.3, y);
@@ -464,6 +480,15 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('pointerdown', (e) => {
   if (!active()) return;
   if (e.button === 0) {
+    if (placing) { // land a reserve squad / send a drop ship at the clicked point (the server checks zone and cap)
+      const g = groundAt(e.clientX, e.clientY);
+      if (g) {
+        command(placing.kind === 'land' ? { squads: [], kind: 'land', typeId: placing.typeId, x: g.x, y: g.y } : { squads: [], kind: 'drop', cargo: [...cargo], x: g.x, y: g.y });
+        ping(g.x, g.y, '#4ea1ff');
+      }
+      placing = null; cargo.length = 0; setMode(''); refreshBar(true);
+      return;
+    }
     if (sandbox && spawnType) { // place a squad, stay armed for the next one
       const g = groundAt(e.clientX, e.clientY);
       if (g) { send({ t: 'spawn', side: spawnSide, typeId: spawnType, x: g.x, y: g.y }); ping(g.x, g.y, `#${SIDE_COLOR[spawnSide].getHexString()}`); }
@@ -480,6 +505,7 @@ canvas.addEventListener('pointerdown', (e) => {
     dragFrom = [e.clientX, e.clientY];
   } else if (e.button === 2) {
     if (spawnType) { spawnType = null; setMode(''); buildSpawnBar(); return; }
+    if (placing) { placing = null; setMode(''); return; }
     // per side: right-clicking a unit of the other side attacks it, otherwise move there
     const g = groundAt(e.clientX, e.clientY);
     for (const [sd, ids] of selectionBySide()) {
@@ -520,7 +546,7 @@ addEventListener('keydown', (e) => {
   keys.add(e.key.toLowerCase());
   if (!active()) return;
   const k = e.key.toLowerCase();
-  if (k === 'escape') { selected.clear(); armed = false; spawnType = null; setMode(''); buildSpawnBar(); return; }
+  if (k === 'escape') { selected.clear(); armed = false; spawnType = null; placing = null; setMode(''); buildSpawnBar(); return; }
   if (!selected.size) return;
   if (k === 'a') { armed = true; setMode('Attack-move: left-click a spot (Esc cancels)'); }
   else if (k === 'h') for (const [sd, ids] of selectionBySide()) command({ squads: ids, kind: 'hold' }, sd);
@@ -548,32 +574,55 @@ function panCamera(): void {
   if (turn) { const off = camera.position.clone().sub(controls.target).applyAxisAngle(new THREE.Vector3(0, 1, 0), turn * 0.03); camera.position.copy(controls.target).add(off); }
 }
 
-// reinforcements: one button per unit type, called in at our owned zone nearest the camera's focus
-function buildBuyBar(): void {
+// Reserves bar: the reserve lands at an owned zone (pick a type, click near the zone); orbit units need a drop ship that
+// crosses the map (tick cargo up to DROP_CAP population of ground units, then click the point). Greyed = won't fit.
+let placing: { kind: 'land'; typeId: string } | { kind: 'drop' } | null = null;
+let cargoOpen = false, barKey = '';
+const cargo: string[] = [];
+function buildBuyBar(): void { barKey = ''; cargoOpen = false; cargo.length = 0; placing = null; }
+function refreshBar(force = false): void {
+  const m = cur, pool = m?.pools[mySide];
+  if (!m || !init || !pool) return;
+  const [pop, cap] = m.econ[mySide] ?? [0, 0], free = cap - pop, type = (id: string) => init!.types.find((t) => t.id === id)!;
+  const cargoPop = cargo.reduce((a, id) => a + type(id).pop, 0);
+  const key = JSON.stringify([pool, free, cargoOpen, cargo]);
+  if (!force && key === barKey) return;
+  barKey = key;
   const bar = $('buy');
-  bar.innerHTML = '';
-  for (const t of init?.types ?? []) {
+  bar.innerHTML = `<span class="muted" style="align-self:center">free ${free}<br>of ${cap}</span>`;
+  const button = (html: string, disabled: boolean, onclick: () => void) => {
     const b = document.createElement('button');
-    b.dataset.type = t.id;
-    b.innerHTML = `<b>${t.name}</b><span class="muted">${squadCost(t)} cr</span>`;
-    b.onclick = () => {
-      if (!cur || !init) return;
-      const own = init.map.zones.map((z, i) => ({ z, i })).filter(({ i }) => cur!.zones[i][0] === mySide);
-      const near = (z: { x: number; y: number }) => Math.hypot(z.x - controls.target.x, z.y - controls.target.z);
-      const at = own.sort((a, c) => near(a.z) - near(c.z))[0];
-      if (at) { command({ squads: [], kind: 'reinforce', typeId: t.id, zone: at.i }); ping(at.z.x, at.z.y, '#4ea1ff'); }
-    };
+    b.innerHTML = html; b.disabled = disabled; b.onclick = onclick;
     bar.append(b);
+  };
+  for (const [id, n] of Object.entries(pool.reserve)) if (n > 0) {
+    const t = type(id);
+    button(`<b>${t.name} ×${n}</b><span class="muted">pop ${t.pop}</span>`, t.pop > free, () => {
+      placing = { kind: 'land', typeId: id };
+      setMode(`Landing ${t.name}: left-click inside an owned zone with no enemy close (right-click/Esc cancels)`);
+    });
+  }
+  if (pool.orbit.ships > 0) {
+    button(`<b>Drop ship</b><span class="muted">${pool.orbit.ships} left</span>`, false, () => { cargoOpen = !cargoOpen; cargo.length = 0; refreshBar(true); });
+    if (cargoOpen) {
+      const left = { ...pool.orbit.units };
+      for (const id of cargo) left[id]--;
+      for (const [id, n] of Object.entries(left)) {
+        const t = type(id);
+        if (t.cls === 'air') continue; // air in orbit can never come down
+        button(`<b>+ ${t.name} ×${n}</b><span class="muted">pop ${t.pop}</span>`, n < 1 || cargoPop + t.pop > Math.min(DROP_CAP, free), () => { cargo.push(id); refreshBar(true); });
+      }
+      button(`<b>Send (${cargoPop}/${DROP_CAP})</b><span class="muted">${cargo.map((id) => type(id).name).join(', ') || 'empty'}</span>`, !cargo.length, () => {
+        placing = { kind: 'drop' };
+        setMode('Drop ship: left-click inside an owned zone with no enemy close; it flies in from your edge (right-click/Esc cancels)');
+      });
+    }
   }
 }
 function updateBuyBar(m: SnapMsg): void {
   for (const id of [...selected]) if (!m.squads.some((s) => s[0] === id)) selected.delete(id); // dead squads drop out
   if (mySide < 0 || sandbox || !init) return;
-  const [credits, pop, cap] = m.econ[mySide] ?? [0, 0, 0];
-  for (const b of $('buy').querySelectorAll<HTMLButtonElement>('button')) {
-    const t = init.types.find((ty) => ty.id === b.dataset.type)!;
-    b.disabled = credits < squadCost(t) || pop >= cap;
-  }
+  refreshBar();
 }
 
 connect();
