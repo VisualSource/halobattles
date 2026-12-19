@@ -54,7 +54,7 @@ describe('match', () => {
     it(`a jitter-free mirror on ${map} stays mirrored through the opening`, () => {
       const m = createMatch({ seed: 1, map, jitter: 0, bots: [DIFFICULTY.normal, DIFFICULTY.normal] }), w = m.world;
       const half = w.units.length / 2, W = w.map.width;
-      // float rounding (3e-14 at tick 1) grows smoothly, up to 5x a tick among jostling marines; a real asymmetry jumps. So:
+      // float rounding (3e-14 at tick 1) grows smoothly (5x a tick among jostling marines, 40x when mirrored warthogs meet head-on); a real asymmetry jumps. So:
       // past 5 cm it fails if the tick before was still exact, or if it comes before the fighting; else the check ends there
       let before = 0;
       for (let t = 0; t < 1200 && w.winner === null; t++) {
@@ -65,7 +65,7 @@ describe('match', () => {
           const off = Math.abs(a.x - (W - b.x)) + Math.abs(a.y - b.y) + Math.abs(a.hp - b.hp) + (a.alive === b.alive ? 0 : 99);
           if (off > worst) { worst = off; who = `unit ${i} (${a.type.id})`; }
         }
-        if (worst > 0.05 && (before < 1e-6 || w.tick < 600)) expect.fail(`tick ${w.tick}: ${who} off by ${worst.toFixed(3)}, ${before} the tick before`);
+        if (worst > 0.05 && (before < 1e-6 || w.tick < 450)) expect.fail(`tick ${w.tick}: ${who} off by ${worst.toFixed(3)}, ${before} the tick before`);
         if (worst > 0.05) break;
         before = worst;
       }

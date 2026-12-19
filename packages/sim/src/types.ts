@@ -2,7 +2,16 @@ export type Side = 0 | 1;
 export type UnitClass = 'infantry' | 'vehicle' | 'air';
 export type Role = 'line' | 'scout' | 'artillery' | 'antiVehicle' | 'antiAir' | 'transport';
 export type Stance = 'aggressive' | 'defensive' | 'holdFire';
-export type OrderKind = 'move' | 'attackMove' | 'attack' | 'hold' | 'retreat';
+export type OrderKind = 'move' | 'attackMove' | 'attack' | 'hold' | 'retreat' | 'ability'; // 'ability': walk into reach, then use it
+
+/** A unit's one ability, aimed at a spot: either a throw/salvo at the ground (shot) or a sprint to the spot (dash). */
+export interface Ability {
+  name: string;
+  cooldown: number; // s
+  range: number; // m
+  shot?: { n: number; scatter: number; damage: number; splash: number; speed: number }; // n: at most one per man; damage is flat, ground units only
+  dash?: { speed: number; s: number; past: number }; // x top speed and pickup, for this long, ending this many m past the spot; running men over doesn't slow it
+}
 
 export interface UnitType {
   id: string;
@@ -25,6 +34,8 @@ export interface UnitType {
   turret: number; // deg/s the gun turns on its own; 0 = the hull (or the man) aims
   prefers?: UnitClass; // main weapon's favourite target
   ram: number; // damage to enemy infantry it drives into at speed; 0 = can't
+  ability?: Ability;
+  covered?: number; // set only on the in-cover variant (data.ts COVERED): share of direct fire that gets through
   coax?: { share: number; cooldown: number; prefers: UnitClass }; // second gun: its share of dps; aims by itself, instant hits
   cooldown: number; // s between shots
   windup: number; // s standing still before a shot
@@ -52,6 +63,7 @@ export interface MapDef {
   blocked: Uint8Array; // cols*rows, 1 = impassable for ground
   spawns: [Vec, Vec];
   zones: ZoneDef[]; // capture zones; none = no economy (elimination only)
+  cover: Vec[]; // sandbag rings, one infantry squad each; open ground to everything that moves
 }
 
 /** A capture zone (base site). `home` zones start owned by that side. */
@@ -105,7 +117,9 @@ export interface Squad {
   groupSpeed: number; // squads ordered together travel at the slowest one's speed
   deploy: DeployState; // lockdown (artillery): fires only when 'deployed', can't move unless 'mobile'
   deployT: number; // seconds left of deploying / packing
-
+  abilityT: number; // seconds until the ability is ready
+  dashT: number; // seconds of dash left
+  cover: number; // index of the cover spot it holds, -1 none
   alive: boolean;
 }
 
@@ -130,6 +144,7 @@ export interface Projectile {
   ty: number;
   side: Side;
   type: UnitType;
+  ability?: Ability; // thrown by an ability: its own damage, splash and speed
   d0: number; // distance at launch (viewers draw artillery arcs from it)
 }
 
@@ -151,6 +166,9 @@ export interface SquadView {
   order: Order;
   state: Squad['state'];
   deploy: DeployState;
+  abilityT: number; // s until its ability is ready
+  dashing: boolean;
+  cover: number; // cover spot it holds, -1 none
 }
 
 export interface EnemyView { id: number; squad: number; typeId: string; x: number; y: number; hp: number }

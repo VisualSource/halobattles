@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, RAM, dropEntry, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SnapMsg, type UnitType } from '@rts/sim';
+import { COVER, DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, RAM, dropEntry, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SnapMsg, type UnitType } from '@rts/sim';
 
 // Sim coordinates are (x, y) metres on the ground; three.js uses x right, y up, z = sim y.
 const SIDE_COLOR = [new THREE.Color('#4ea1ff'), new THREE.Color('#ff6a5c')];
@@ -81,7 +81,7 @@ const WRECK_S = 4; // s a dead unit stays before it's gone
 const wrecks = new Set<UnitObj & { t0: number; puff: number }>();
 const units = new Map<number, UnitObj>();
 const ringGeo = new THREE.RingGeometry(0.8, 1, 24).rotateX(-Math.PI / 2);
-let zoneArcs: THREE.Mesh[] = [], zoneDiscs: THREE.Mesh[] = [];
+let zoneArcs: THREE.Mesh[] = [], zoneDiscs: THREE.Mesh[] = [], coverDiscs: THREE.Mesh[] = [];
 let fogTex: THREE.DataTexture | null = null, fogMesh: THREE.Mesh | null = null;
 let shotLines: THREE.LineSegments, projMesh: THREE.InstancedMesh;
 
@@ -101,6 +101,21 @@ function buildMap(m: InitMsg['map']): void {
   m.blocked.forEach((b, i) => { if (b) walls.setMatrixAt(k++, mtx.makeTranslation(((i % m.cols) + 0.5) * m.cell, WALL_H / 2, (Math.floor(i / m.cols) + 0.5) * m.cell)); });
   walls.count = k;
   world.add(walls);
+
+  // cover spots: a ring of sandbags with gaps, and a disc in the colour of whoever holds it
+  const bags = new THREE.InstancedMesh(new THREE.BoxGeometry(0.9, 1, 2.8), new THREE.MeshStandardMaterial({ color: '#b09a6a', roughness: 1 }), Math.max(m.cover.length * 8, 1));
+  bags.count = 0;
+  for (const c of m.cover) for (let i = 0; i < 8; i++) {
+    const a = ((i + 0.5) * Math.PI) / 4, r = COVER.r + 1.5; // outside the men's places
+    bags.setMatrixAt(bags.count++, mtx.makeRotationY(-a).setPosition(c.x + Math.cos(a) * r, 0.5, c.y + Math.sin(a) * r));
+  }
+  world.add(bags);
+  coverDiscs = m.cover.map((c) => {
+    const d = new THREE.Mesh(new THREE.CircleGeometry(COVER.r + 1, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
+    d.position.set(c.x, 0.06, c.y);
+    world.add(d);
+    return d;
+  });
 
   zoneDiscs = m.zones.map((z) => {
     const d = new THREE.Mesh(new THREE.CircleGeometry(z.r, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.15, depthWrite: false }));
@@ -240,6 +255,12 @@ function onSnap(m: SnapMsg): void {
     units.delete(id);
     if (died.has(id) && o.root.visible) wreck(o); else world.remove(o.root);
   }
+  // cover spots: white = nobody known to be in it
+  coverDiscs.forEach((d, i) => {
+    const s = m.squads.find((q) => q[12] === i), mat = d.material as THREE.MeshBasicMaterial;
+    mat.color = s ? SIDE_COLOR[s[1]] : WHITE;
+    mat.opacity = s ? 0.4 : 0.12;
+  });
   // zones
   m.zones.forEach(([owner, progress], i) => {
     (zoneDiscs[i].material as THREE.MeshBasicMaterial).color = owner < 0 ? new THREE.Color('#ffffff') : SIDE_COLOR[owner];
@@ -287,7 +308,7 @@ function onSnap(m: SnapMsg): void {
   for (const [, x, y, side, back] of m.ships) shipMesh(x, y, side, AIR_H + 4, back);
   const mtx = new THREE.Matrix4();
   projMesh.count = Math.min(m.proj.length, 512);
-  for (let i = 0; i < projMesh.count; i++) projMesh.setMatrixAt(i, mtx.makeTranslation(m.proj[i][0], m.proj[i][3] ?? 3, m.proj[i][1])); // artillery shells arc
+  for (let i = 0; i < projMesh.count; i++) { const k = m.proj[i][4] ? 0.35 : 1; projMesh.setMatrixAt(i, mtx.makeScale(k, k, k).setPosition(m.proj[i][0], m.proj[i][3] ?? 3, m.proj[i][1])); } // artillery shells arc
   projMesh.instanceMatrix.needsUpdate = true;
 }
 
@@ -396,6 +417,10 @@ function drawBars(dt: number): void {
     bctx.fillStyle = '#14181d'; bctx.fillRect(l, top, wide, h);
     bctx.fillStyle = '#ffffff'; bctx.fillRect(l, top, wide * lag, h);
     bctx.fillStyle = hp < 0.38 ? '#d01010' : '#92e441'; bctx.fillRect(l, top, wide * hp, h);
+    if (s[11] >= 0 && t.ability) { // ability: fills while it recharges, bright when ready
+      bctx.fillStyle = '#14181d'; bctx.fillRect(l - 1.5, top + h + 2, wide + 3, 4);
+      bctx.fillStyle = s[11] > 0 ? '#8a7a3a' : '#ffd23c'; bctx.fillRect(l, top + h + 3, wide * (1 - s[11] / t.ability.cooldown), 2);
+    }
   }
 }
 
@@ -435,9 +460,9 @@ function onRole(side: number, players: [string, string], sb = false): void {
   $('spawn').style.display = sb ? 'flex' : 'none';
   setMode('');
   $('help').textContent = sb
-    ? 'SANDBOX: pick a side + unit below, left-click the ground to place (stays armed; right-click/Esc stops) · select and order either side · A attack-move · H hold · R retreat · D deploy · W/S/arrows pan · Q/E rotate · wheel zoom'
+    ? 'SANDBOX: pick a side + unit below, left-click the ground to place (stays armed; right-click/Esc stops) · select and order either side · A attack-move · G ability at the cursor · H hold · R retreat · D deploy · W/S/arrows pan · Q/E rotate · wheel zoom'
     : side >= 0
-    ? 'Left: select (drag = box, Shift = add) · Right: move / attack enemy · A then left-click: attack-move · H hold · R retreat · D deploy/pack artillery · Esc clear · W/S/arrows pan · Q/E rotate · wheel zoom · middle-drag pan'
+    ? 'Left: select (drag = box, Shift = add) · Right: move / attack enemy / infantry into sandbags · A then left-click: attack-move · G ability at the cursor (yellow bar = ready) · H hold · R retreat · D deploy/pack artillery · Esc clear · W/S/arrows pan · Q/E rotate · wheel zoom · middle-drag pan'
     : 'Drag: pan · right-drag: rotate · wheel: zoom · Space: pause · ring under a unit = team (dimmer = hurt) · bar = squad health';
   buildBuyBar();
   buildSpawnBar();
@@ -562,10 +587,17 @@ const CLASS_HINT: Record<string, string> = { infantry: 'beats air, loses to vehi
 const tip = document.createElement('div');
 Object.assign(tip.style, { position: 'fixed', pointerEvents: 'none', background: '#1b2027ee', padding: '4px 8px', borderRadius: '4px', fontSize: '12px', display: 'none', whiteSpace: 'nowrap' });
 document.body.append(tip);
+const mouse = { x: 0, y: 0 }; // the ability key fires at the cursor
 addEventListener('pointermove', (e) => {
-  const o = unitAt(e.clientX, e.clientY, () => true);
+  mouse.x = e.clientX; mouse.y = e.clientY;
+  const o = unitAt(e.clientX, e.clientY, () => true), at = o ? null : groundAt(e.clientX, e.clientY);
+  if (!o && at && init?.map.cover.some((c) => Math.hypot(c.x - at.x, c.y - at.y) < COVER.r + 2)) {
+    tip.innerHTML = '<b>Cover</b> · right-click to send infantry in (one squad)<br>further reach, more damage, half damage from direct fire; blasts still hit in full';
+    Object.assign(tip.style, { display: 'block', left: `${e.clientX + 14}px`, top: `${e.clientY + 14}px` });
+    return;
+  }
   if (!o) { tip.style.display = 'none'; return; }
-  tip.innerHTML = `<b style="color:#${SIDE_COLOR[o.side].getHexString()}">${o.type.name}</b> · ${o.type.cls}, ${CLASS_HINT[o.type.cls]}` + (ROLE_HINT[o.type.role] ? `<br>${ROLE_HINT[o.type.role]}` : '');
+  tip.innerHTML = `<b style="color:#${SIDE_COLOR[o.side].getHexString()}">${o.type.name}</b> · ${o.type.cls}, ${CLASS_HINT[o.type.cls]}` + (ROLE_HINT[o.type.role] ? `<br>${ROLE_HINT[o.type.role]}` : '') + (o.type.ability ? `<br>G: ${o.type.ability.name}, every ${o.type.ability.cooldown} s` : '');
   Object.assign(tip.style, { display: 'block', left: `${e.clientX + 14}px`, top: `${e.clientY + 14}px` });
 });
 
@@ -647,6 +679,15 @@ addEventListener('keydown', (e) => {
   if (k === 'a') { armed = true; setMode('Attack-move: left-click a spot (Esc cancels)'); }
   else if (k === 'h') for (const [sd, ids] of selectionBySide()) command({ squads: ids, kind: 'hold' }, sd);
   else if (k === 'r') for (const [sd, ids] of selectionBySide()) command({ squads: ids, kind: 'retreat' }, sd);
+  else if (k === 'g' && !e.repeat) { // ability: every selected squad that has one ready uses it on the spot under the cursor
+    const g = groundAt(mouse.x, mouse.y);
+    let any = false;
+    for (const [sd, ids] of selectionBySide()) {
+      const ready = cur?.squads.filter((s) => ids.includes(s[0]) && s[11] === 0).map((s) => s[0]) ?? [];
+      if (g && ready.length) { command({ squads: ready, kind: 'ability', x: g.x, y: g.y }, sd); any = true; }
+    }
+    if (g && any) ping(g.x, g.y, '#ffd23c');
+  }
   else if (k === 'd') { // deploy if any selected artillery is mobile, else pack up (per side)
     for (const [sd, ids] of selectionBySide()) {
       const deps = cur?.squads.filter((s) => ids.includes(s[0]) && init!.types[s[8]].deployTime > 0) ?? [];

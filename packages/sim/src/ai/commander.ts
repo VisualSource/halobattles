@@ -1,5 +1,5 @@
 import { canHit, mult } from '../combat.ts';
-import { DROP_CAP, REINFORCE_CLEAR_R, TICK_HZ, UNIT_BY_ID, UNIT_TYPES } from '../data.ts';
+import { COVERED, DROP_CAP, REINFORCE_CLEAR_R, TICK_HZ, UNIT_BY_ID, UNIT_TYPES } from '../data.ts';
 import { cellIndex, dropEntry, isBlocked, nearestOpen } from '../map.ts';
 import { safePath, threatGrid, type Threat } from './threat.ts';
 import { distanceField, stepToward } from '../flow.ts';
@@ -28,6 +28,8 @@ export interface BotConfig {
   flankByCounter?: boolean; // A/B switch: pick flankers by counters first, speed second
   noLocalFights?: boolean; // A/B switch: in contact, judge the fight only by the global estimate
   noGatherHold?: boolean; // A/B switch: re-pick the regroup point every think
+  noAbilities?: boolean; // A/B switch: never use abilities
+  noCover?: boolean; // A/B switch: never go for cover or stay in it on purpose
   noLastStand?: boolean; // A/B switch: retreat even when the fight is already at our HQ
 }
 
@@ -87,13 +89,16 @@ const FAIL_PENALTY = 0.3; // commit ratio added after an attack ends in retreat.
 const FAIL_DECAY = 30 * TICK_HZ; // ...fading to nothing over this long
 const LOCAL_R = 80; // a local fight = enemy army seen within this of the contact point...
 const LOCAL_FRESH = 10 * TICK_HZ; // ...within this long
+const RAM_LANE = 2.5, RAM_MEN = 3, RAM_SUPPORT = 40; // ram when this many infantry stand within this far of the line, with our army this near
+const CANISTER_HITS = 2; // a single big shell waits for this many full hits' worth of damage
+const COVER_WALK = 18; // infantry goes this far out of its way for a cover spot
 const HOME_STAND = 60; // in contact this close to our HQ there's nowhere left to retreat to: fight
 
 export type Goal = 'advance' | 'gather' | 'hold' | 'attack' | 'retreat';
 
 interface Memory { type: UnitType; x: number; y: number; count: number; hp: number; tick: number }
 interface Force { type: UnitType; count: number; hp: number; w: number }
-interface Desired { key: string; squads: number[]; kind: OrderKind | 'land' | 'drop' | 'deploy'; cargo?: string[]; x: number; y: number; target?: number; typeId?: string; zone?: number; deploy?: boolean; label: string }
+interface Desired { key: string; squads: number[]; kind: OrderKind | 'land' | 'drop' | 'deploy' | 'ability'; cargo?: string[]; x: number; y: number; target?: number; typeId?: string; zone?: number; deploy?: boolean; label: string }
 
 export interface Intent { goal: Goal; ratio: number; commit: number; target: Vec | null; squads: Record<number, string>; enemyEst?: number }
 
@@ -366,7 +371,7 @@ export class Commander {
     }
     target = nearestOpen(m, target);
 
-    const want: Desired[] = [];
+    let want: Desired[] = [];
     const labels: Record<number, string> = {};
     const buy = this.deployment(v, theirs, ac);
     if (buy) want.push(buy);
@@ -604,9 +609,62 @@ export class Commander {
       for (const s of lockers) if (s.deploy === 'mobile') want.push({ key: `deploy${s.id}`, squads: [s.id], kind: 'deploy', x: s.cx, y: s.cy, deploy: true, label: 'deploy' });
       for (const id of anchored) labels[id] = 'fire';
     }
+    if (goal !== 'retreat' && !this.cfg.noCover) {
+      const busy = new Set([...flankers, ...defenders].map((s) => s.id)), ids = new Set(army.filter((s) => s.cls === 'infantry' && !busy.has(s.id) && !teams.has(s.id)).map((s) => s.id));
+      const { stay, go } = this.cover(v, v.own.filter((s) => ids.has(s.id)));
+      for (const d of want) d.squads = d.squads.filter((id) => !stay.has(id) && !go.some((g) => g.squads[0] === id));
+      want = [...go, ...want.filter((d) => d.squads.length || d.kind === 'land' || d.kind === 'drop')];
+      for (const id of stay) labels[id] = 'cover';
+    }
     for (const d of want) for (const id of d.squads) labels[id] = d.label;
     this.intent = { goal, ratio, commit, target, squads: labels, enemyEst: theirs.reduce((a, f) => a + f.count / f.type.squadSize, 0) };
+    if (!this.cfg.noAbilities) {
+      const uses = this.abilities(v), dashing = new Set(v.own.filter((s) => s.dashing || uses.some((d) => d.squads[0] === s.id && UNIT_BY_ID.get(s.typeId)!.ability!.dash)).map((s) => s.id));
+      for (const d of want) d.squads = d.squads.filter((id) => !dashing.has(id)); // no other orders in the middle of a ram
+      want = [...uses, ...want.filter((d) => d.squads.length || d.kind === 'land' || d.kind === 'drop')];
+    }
     return this.emit(v, want);
+  }
+
+  /** Cover in a fight: squads with something to shoot from their spot stay in it; others take a free one close by that has. */
+  private cover(v: SideView, infantry: SquadView[]): { stay: Set<number>; go: Desired[] } {
+    const stay = new Set<number>(), go: Desired[] = [], taken = new Set(v.own.map((s) => s.cover));
+    const targets = (s: SquadView, at: Vec) => { const t = COVERED.get(s.typeId)!; return v.enemies.some((e) => canHit(t, UNIT_BY_ID.get(e.typeId)!) && dist(e.x, e.y, at.x, at.y) < t.range); };
+    for (const s of infantry) {
+      if (s.cover >= 0) { if (targets(s, v.map.cover[s.cover])) stay.add(s.id); continue; }
+      let best = -1, bd = COVER_WALK;
+      v.map.cover.forEach((c, i) => {
+        const d = dist(s.cx, s.cy, c.x, c.y);
+        if (d < bd && !taken.has(i) && targets(s, c) && !v.enemies.some((e) => dist(e.x, e.y, c.x, c.y) < d)) { bd = d; best = i; } // not if they're nearer to it
+      });
+      if (best < 0) continue;
+      taken.add(best);
+      go.push({ key: `tocover${s.id}`, squads: [s.id], kind: 'move', ...v.map.cover[best], label: 'to cover' });
+    }
+    return { stay, go };
+  }
+
+  /** Abilities worth using now, on enemies in sight and in reach: through the same command a player gives. */
+  private abilities(v: SideView): Desired[] {
+    const out: Desired[] = [];
+    const ground = v.enemies.filter((e) => UNIT_BY_ID.get(e.typeId)!.cls !== 'air');
+    for (const s of v.own) {
+      const ab = UNIT_BY_ID.get(s.typeId)!.ability;
+      if (!ab || s.abilityT > 0) continue;
+      let best = 0, at: Vec | null = null;
+      for (const e of ground) {
+        const d = dist(s.cx, s.cy, e.x, e.y);
+        if (d > ab.range) continue;
+        if (ab.dash && v.own.filter((o) => o.role !== 'scout' && dist(o.cx, o.cy, e.x, e.y) < RAM_SUPPORT).length < 3) continue; // scouts ramming an army alone just died
+        // worth: men on the line of a ram; else the damage it would do, centred on this enemy
+        const worth = ab.dash
+          ? ground.filter((o) => UNIT_BY_ID.get(o.typeId)!.cls === 'infantry' && onLine(s, e, o, ab.dash!.past) < RAM_LANE).length / RAM_MEN
+          : ground.reduce((a, o) => { const r = ab.shot!.splash + ab.shot!.scatter / 2, k = dist(e.x, e.y, o.x, o.y); return k > r ? a : a + Math.min(o.hp, ab.shot!.damage * (1 - (0.5 * k) / r)); }, 0) / (ab.shot!.damage * (ab.shot!.n > 1 ? 1 : CANISTER_HITS));
+        if (worth > best) { best = worth; at = { x: e.x, y: e.y }; }
+      }
+      if (at && best >= 1) out.push({ key: `ability${s.id}`, squads: [s.id], kind: 'ability', ...at, label: 'ability' });
+    }
+    return out;
   }
 
   /**
@@ -688,6 +746,13 @@ export class Commander {
       if (gone || v.tick - mm.tick > MEMORY_TTL) this.memory.delete(id);
     }
   }
+}
+
+/** How far o is from the line a ram takes from s through e and `past` m on. */
+function onLine(s: { cx: number; cy: number }, e: Vec, o: Vec, past: number): number {
+  const d = dist(s.cx, s.cy, e.x, e.y) || 1, fx = (e.x - s.cx) / d, fy = (e.y - s.cy) / d;
+  const along = Math.max(0, Math.min(d + past, (o.x - s.cx) * fx + (o.y - s.cy) * fy));
+  return dist(s.cx + fx * along, s.cy + fy * along, o.x, o.y);
 }
 
 /** Lanchester-square strength of a vs b: counter-weighted dps × hp. */

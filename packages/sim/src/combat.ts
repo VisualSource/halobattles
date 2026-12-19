@@ -9,7 +9,7 @@ export function canHit(a: UnitType, b: UnitType): boolean {
 /** Total damage multiplier of attacker a against target b. */
 export function mult(a: UnitType, b: UnitType): number {
   const m = ROLE_MULT[a.role]?.[b.cls] ?? CLASS_MULT[a.cls][b.cls];
-  return m * (ROLE_RESIST[b.role]?.[a.cls] ?? 1);
+  return m * (ROLE_RESIST[b.role]?.[a.cls] ?? 1) * (a.role === 'artillery' ? 1 : b.covered ?? 1);
 }
 
 /** Damage of one shot before misses: the main weapon's, or the second gun's. */

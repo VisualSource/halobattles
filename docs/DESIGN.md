@@ -541,6 +541,47 @@ Two numbers per unit type replace the 12 m every squad used. `aggro` is how far 
 - The leash is for idle squads only. Attack-move uses aggro alone, so tanks stay on course where marines break off to chase. A direct attack order has no limit.
 - A squad also gives up when nobody on its side can see the runner any more.
 
+### Abilities (2026-12-19)
+
+One per unit type, on one key: **G** uses it at the cursor, for every selected squad that has it ready. In reach, the squad uses it and carries on with its order. Out of reach, it walks up first. The yellow line under the health bar fills while it recharges.
+
+| Unit | Ability | Recharge | Reach | Does |
+|---|---|---|---|---|
+| Marine | Grenades | 20 s | 25 | 2 men throw, 150 damage each, splash 3.5 |
+| Warthog | Ram | 10 s | 35 | Sprints at 1.5x speed for 2.5 s, through the spot and 10 m on; running men over doesn't slow it |
+| Scorpion | Canister shell | 30 s | 32 | One shell, 240 damage, splash 6 |
+| Anti-Air | Missile barrage | 30 s | 34 | 8 missiles scattered over 6 m, 90 damage each, splash 3.5 |
+| Artillery | Deploy (D, as before) | | | |
+
+Rocket Marines and Hornets have none; Halo Wars gives neither its Hornet nor any rocket squad a button of its own.
+
+- Recharge times are Halo Wars'. Damage is flat, half at the edge of the splash. Blasts hit ground units only and knock infantry down for 1.2 s. They are aimed at a spot, so a moving enemy can get out of the way.
+- **Bots** use them through the same command, only on enemies they see and can reach: rams when 3 men stand in the lane and the army is within 40 m, canister when at least two full hits' worth of damage is there. `noAbilities` switches it off for A/B runs.
+- **Strength:** on mirrored armies a bot with only one ability beats a bot without 80-95 % of the time. That is worth about one squad: a single extra marine squad wins 90 %.
+- Matches on open ground are shorter: about 136 s, from about 165 s. Nearly all of that comes from rams, because warthogs now fight instead of only scouting.
+- Scouts first rammed the enemy army on their own at the opening and matches fell to 110 s, hence the 40 m rule.
+
+### Cover (2026-12-19)
+
+Every map has rings of sandbags, 4 or 5 per half, mirrored. One infantry squad fits in each. Nothing is blocked: anyone can walk or drive through.
+
+- **In and out:** send infantry to a spot (right-click it) and one squad takes it; in a group move, squads whose place in the line falls within 8 m of a spot also go in. A squad must come to rest to be in cover. Any order to move, attack or retreat takes it out. Nobody can enter with an enemy on the ground inside.
+- **Squad mode, as in Halo Wars:** in cover the squad is swapped onto another set of stats (`COVERED` in `data.ts`), so nothing else in the sim needs to know the numbers.
+
+| | In cover | Halo Wars |
+|---|---|---|
+| Reach (and sight) | x1.3 | x2.4 |
+| Damage dealt | x1.25 | x2 |
+| Taken from direct fire | x0.5 | x0.125 from small arms |
+| Taken from artillery and abilities | in full | a quarter to a half |
+| Being run over | no | no |
+
+- A squad in cover never chases; it shoots what it can reach.
+- **What beats it** (one squad in cover at 20 seeds, `marine` unless noted): it beats an equal squad 20/20 (10/20 in the open) and lasts about twice as long against everything. Two marine squads or one Scorpion still clear it, 20/20. Rocket Marines in cover beat a Scorpion that only shoots, and lose to one that uses its canister shell.
+- **Bots:** squads with something to shoot stay in cover while the rest of the army moves on; others take a free spot within 18 m if an enemy is in reach of it and not closer to it. `noCover` turns this off for A/B runs (squads can still land in a spot through their place in the line).
+- **In bot matches it is a small thing:** about 4 squads use cover per match on open, choke and lanes, 2 on large and 1 on bastion, for 2-8 % of infantry time (under 1 % on bastion). Bots that go for it on purpose beat bots that don't 249-230 over four maps, which is too close to call. Match length is unchanged (133 -> 136 s on open). 440 matches: no stalls, sides even. Making bots fight *from* cover is later bot work.
+- **Fairness bug found on the way (from "Running infantry over"):** whether a warthog was ramming was read while units were being moved one by one, so in the tick it slowed below ramming speed it shoved side 1's men but not side 0's. It is now decided once, before anyone moves.
+
 ### What Halo Wars and Empire at War have that we don't
 
 **Halo Wars is the lead reference for how units fight**: its numbers and a suggested build order are in [HALO-WARS.md](HALO-WARS.md). How EaW's engine uses its data (unit conversions, firing, the AI loop): [EAW-ENGINE.md](EAW-ENGINE.md).
@@ -549,8 +590,6 @@ From the game files: EaW: Forces of Corruption `config.meg` XML, and the Halo Wa
 
 | Missing | What the games do |
 |---|---|
-| **Abilities** (one button per unit) | HW: warthog ram, scorpion canister shell (2,000 damage, 30 s), marine grenades and rockets (280), all on the same button. EaW: AT-ST barrage (2.5x fire rate for 10 s, 45 s recharge) |
-| **Cover** | HW marines in cover: range 25 -> 60, rifle damage x2, small-arms damage taken 1.6 -> 0.2. EaW garrisons: range x1.5 |
 | **Bursts** | EaW tanks fire 2-4 shots 0.2 s apart, then reload. Same dps, more rhythm |
 | **Veterancy** | HW: 3 levels, damage x1.15 / 1.25 / 1.35, damage taken x0.87 / 0.8 / 0.74 |
 | **Impact** | HW: explosions throw units (`ThrowUnits`) and shake the camera. EaW: damage effects at 66 % and 33 % health. Both: sound for everything; we have none |

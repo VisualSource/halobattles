@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAPS, TICK_HZ, UNIT_BY_ID, createWorld, hitChance, shotDamage, spawnSquad, step } from '../src/index.ts';
+import { MAPS, TICK_HZ, UNIT_BY_ID, createWorld, hitChance, isBlocked, shotDamage, spawnSquad, step } from '../src/index.ts';
 
 const range = (a: string, b: string, gap: number) => {
   const w = createWorld({ map: MAPS.open(), seed: 3, armies: [[], []] });
@@ -98,5 +98,90 @@ describe('leash', () => {
     for (let i = 0; i < TICK_HZ * 30; i++) step(w);
     expect(w.squads[1].alive).toBe(false);
     expect(w.squads[0].cx).toBeGreaterThan(120);
+  });
+});
+
+describe('abilities', () => {
+  const use = (a: string, b: string, gap: number, seconds: number) => {
+    const w = range(a, b, gap);
+    for (const s of w.squads) s.stance = 'holdFire'; // only the ability does damage
+    step(w, [{ side: 1, squads: [1], kind: 'hold' }, { side: 0, squads: [0], kind: 'ability', x: 100 + gap, y: 100 }]);
+    const down = new Set<number>();
+    for (let i = 0; i < TICK_HZ * seconds; i++) { step(w); for (const u of w.units) if (u.down > 0) down.add(u.id); }
+    return { w, down };
+  };
+
+  it('canister hurts and throws a whole squad, then recharges', () => {
+    const { w, down } = use('scorpion', 'marine', 30, 3);
+    expect(down.size).toBe(5);
+    const dealt = w.damageDealt[0];
+    expect(dealt).toBeGreaterThan(5 * 120 - 1);
+    step(w, [{ side: 0, squads: [0], kind: 'ability', x: 130, y: 100 }]);
+    for (let i = 0; i < TICK_HZ * 3; i++) step(w);
+    expect(w.damageDealt[0]).toBe(dealt);
+  });
+
+  it('out of reach, the squad walks up first and throws from its range', () => {
+    const { w } = use('marine', 'scorpion', 45, 6);
+    expect(w.damageDealt[0]).toBeGreaterThan(100);
+    expect(w.squads[0].cx).toBeLessThan(125);
+  });
+
+  it('a ram breaks through a squad faster than it can drive, and blasts miss aircraft', () => {
+    const { w, down } = use('warthog', 'marine', 20, 2);
+    expect(down.size).toBeGreaterThan(0);
+    expect(w.squads[0].cx).toBeGreaterThan(124);
+    expect(use('wolverine', 'hornet', 20, 3).w.damageDealt[0]).toBe(0);
+  });
+});
+
+describe('cover', () => {
+  // open map: a spot at (94, 66)
+  const held = (id = 'marine') => {
+    const w = createWorld({ map: MAPS.open(), seed: 3, armies: [[], []] });
+    w.sandbox = true;
+    spawnSquad(w, 0, id, 80, 66);
+    step(w, [{ side: 0, squads: [0], kind: 'move', x: 97, y: 69 }]);
+    for (let i = 0; i < TICK_HZ * 6; i++) step(w);
+    return w;
+  };
+
+  it('infantry sent beside a spot takes it, reaches further, and gives it up when ordered off', () => {
+    const w = held(), s = w.squads[0], open = UNIT_BY_ID.get('marine')!.range;
+    expect(w.map.cover[s.cover]).toEqual({ x: 94, y: 66 });
+    expect(s.units[0].type.range).toBeGreaterThan(open);
+    step(w, [{ side: 0, squads: [0], kind: 'move', x: 60, y: 66 }]);
+    expect(s.cover).toBe(-1);
+    expect(s.units[0].type.range).toBe(open);
+    expect(held('warthog').squads[0].cover).toBe(-1);
+  });
+
+  it('one squad per spot, and nobody enters with an enemy on it', () => {
+    const w = held();
+    spawnSquad(w, 0, 'marine', 94, 66);
+    spawnSquad(w, 1, 'marine', 102, 116); spawnSquad(w, 0, 'marine', 102, 116);
+    for (const s of w.squads) s.stance = 'holdFire';
+    for (let i = 0; i < TICK_HZ; i++) step(w);
+    expect(w.squads.map((s) => s.cover >= 0)).toEqual([true, false, false, false]);
+  });
+
+  it('halves rifle fire but not shells, and stops a warthog running them over', () => {
+    const w = held(), man = w.units[0].type, open = UNIT_BY_ID.get('marine')!;
+    const dmg = (id: string, t: typeof man) => shotDamage(UNIT_BY_ID.get(id)!, t);
+    expect(dmg('marine', man)).toBeCloseTo(dmg('marine', open) / 2);
+    expect(dmg('artillery', man)).toBe(dmg('artillery', open));
+    spawnSquad(w, 1, 'warthog', 130, 66);
+    for (const s of w.squads) s.stance = 'holdFire';
+    for (let i = 0; i < TICK_HZ * 8; i++) step(w, i ? [] : [{ side: 1, squads: [1], kind: 'move', x: 60, y: 66 }]);
+    expect(w.squads[1].cx).toBeLessThan(90);
+    expect(w.damageDealt[1]).toBe(0);
+  });
+
+  it('every spot is on open ground', () => {
+    for (const map of Object.values(MAPS)) {
+      const m = map();
+      expect(m.cover.length).toBeGreaterThan(0);
+      for (const c of m.cover) for (const [dx, dy] of [[0, 0], [5, 0], [-5, 0], [0, 5], [0, -5]]) expect(isBlocked(m, c.x + dx, c.y + dy), `${m.id} ${c.x},${c.y}`).toBe(false);
+    }
   });
 });

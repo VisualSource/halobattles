@@ -43,17 +43,25 @@ const base = {
 // Speeds keep HW2's ratios with the warthog (21 there) as the yardstick: grunt 13, hunter 9.5, locust 11, reaver 16. HW2's
 // scorpion speed isn't published, so ours sits between its grizzly (10) and wraith (15). See docs/HALO-WARS.md.
 // Health x3 and ranges bunched after HW2's ratios (2026-12-02): fights last 30-80 s, infantry range ~0.8x tank.
+// Abilities follow Halo Wars: recharge times as there, canister outranges the cannon, barrage scatters over the ground.
 export const UNIT_TYPES: UnitType[] = [
-  { ...base, id: 'marine', name: 'Marine', cls: 'infantry', role: 'line', model: 'marine', hp: 240, speed: 7.5, sight: 24, range: 20, aggro: 12, leash: 40, dps: 8, cooldown: 0.8, hitsAir: true, squadSize: 5, cost: 100, pop: 3 },
+  { ...base, id: 'marine', name: 'Marine', cls: 'infantry', role: 'line', model: 'marine', hp: 240, speed: 7.5, sight: 24, range: 20, aggro: 12, leash: 40, dps: 8, cooldown: 0.8, hitsAir: true, ability: { name: 'Grenades', cooldown: 20, range: 25, shot: { n: 2, scatter: 1, damage: 150, splash: 3.5, speed: 18 } }, squadSize: 5, cost: 100, pop: 3 },
   { ...base, id: 'rocket', name: 'Rocket Marine', cls: 'infantry', role: 'antiVehicle', model: 'marine', hp: 240, speed: 5.5, sight: 28, range: 24, aggro: 8, leash: 25, dps: 12, cooldown: 2, windup: 0.5, hitsAir: true, squadSize: 3, cost: 120, pop: 3 },
-  { ...base, id: 'warthog', name: 'Warthog', cls: 'vehicle', role: 'scout', model: 'warthog', hp: 1800, speed: 12, turn: 200, accel: 12, radius: 1.6, sight: 42, range: 22, aggro: 6, leash: 25, dps: 36, cooldown: 0.3, windup: 0, hitsAir: true, fireOnMove: true, turret: 360, ram: 160, squadSize: 1, cost: 600, pop: 4 },
-  { ...base, id: 'scorpion', name: 'Scorpion', cls: 'vehicle', role: 'line', model: 'scorpion', hp: 2600, speed: 6.5, turn: 90, accel: 6.5, radius: 2.2, sight: 30, range: 26, leash: 12, dps: 36, cooldown: 1.5, windup: 0.3, splash: 1.5, projectileSpeed: 60, hitsAir: true, fireOnMove: true, turret: 60, ram: 160, prefers: 'vehicle', coax: { share: 0.35, cooldown: 0.3, prefers: 'infantry' }, squadSize: 1, cost: 800, pop: 7 }, // hitsAir: bad at it (vehicle vs air), not helpless
+  { ...base, id: 'warthog', name: 'Warthog', cls: 'vehicle', role: 'scout', model: 'warthog', hp: 1800, speed: 12, turn: 200, accel: 12, radius: 1.6, sight: 42, range: 22, aggro: 6, leash: 25, dps: 36, cooldown: 0.3, windup: 0, hitsAir: true, fireOnMove: true, turret: 360, ram: 160, ability: { name: 'Ram', cooldown: 10, range: 35, dash: { speed: 1.5, s: 2.5, past: 10 } }, squadSize: 1, cost: 600, pop: 4 },
+  { ...base, id: 'scorpion', name: 'Scorpion', cls: 'vehicle', role: 'line', model: 'scorpion', hp: 2600, speed: 6.5, turn: 90, accel: 6.5, radius: 2.2, sight: 30, range: 26, leash: 12, dps: 36, cooldown: 1.5, windup: 0.3, splash: 1.5, projectileSpeed: 60, hitsAir: true, fireOnMove: true, turret: 60, ram: 160, prefers: 'vehicle', coax: { share: 0.35, cooldown: 0.3, prefers: 'infantry' }, ability: { name: 'Canister shell', cooldown: 30, range: 32, shot: { n: 1, scatter: 0, damage: 240, splash: 6, speed: 45 } }, squadSize: 1, cost: 800, pop: 7 }, // hitsAir: bad at it (vehicle vs air), not helpless
   { ...base, id: 'artillery', name: 'Artillery', cls: 'vehicle', role: 'artillery', model: 'kodiak', hp: 1320, speed: 6, turn: 70, accel: 6, radius: 2, sight: 22, range: 120, minRange: 25, dps: 24, cooldown: 5, windup: 1, splash: 6, projectileSpeed: 30, accuracy: 1, squadSize: 1, cost: 600, pop: 6, deployTime: 3 },
   { ...base, id: 'hornet', name: 'Hornet', cls: 'air', role: 'line', model: 'hornet', hp: 1440, speed: 10, turn: 150, accel: 10, radius: 1.8, sight: 34, range: 20, aggro: 8, leash: 30, dps: 30, cooldown: 0.5, windup: 0, hitsAir: true, fireOnMove: true, squadSize: 1, cost: 500, pop: 4 },
-  { ...base, id: 'wolverine', name: 'Anti-Air', cls: 'vehicle', role: 'antiAir', model: 'wolverine', hp: 1560, speed: 9, turn: 120, accel: 9, radius: 2, sight: 30, range: 32, leash: 18, dps: 20, cooldown: 1.5, hitsAir: true, turret: 180, squadSize: 1, cost: 500, pop: 4 },
+  { ...base, id: 'wolverine', name: 'Anti-Air', cls: 'vehicle', role: 'antiAir', model: 'wolverine', hp: 1560, speed: 9, turn: 120, accel: 9, radius: 2, sight: 30, range: 32, leash: 18, dps: 20, cooldown: 1.5, hitsAir: true, turret: 180, ability: { name: 'Missile barrage', cooldown: 30, range: 34, shot: { n: 8, scatter: 6, damage: 90, splash: 3.5, speed: 26 } }, squadSize: 1, cost: 500, pop: 4 },
 ];
 
 export const UNIT_BY_ID = new Map(UNIT_TYPES.map((t) => [t.id, t]));
+
+/** Cover: an infantry squad at rest on a spot sees, reaches and hits harder, and takes less from direct fire. Blasts
+ * (artillery, abilities) go over the sandbags and do full damage. Halo Wars' bonuses are far bigger (range x2.4, damage
+ * x2, small arms an eighth); ours stay soft like our counters. It never leaves by itself, so no aggro or leash. */
+export const COVER = { r: 5, snap: 8, range: 1.3, dps: 1.25, taken: 0.5 };
+export const COVERED = new Map(UNIT_TYPES.filter((t) => t.cls === 'infantry').map((t): [string, UnitType] =>
+  [t.id, { ...t, range: t.range * COVER.range, sight: t.sight * COVER.range, dps: t.dps * COVER.dps, aggro: 0, leash: 0, covered: COVER.taken }]));
 
 export const DEFAULT_ARMY: ArmySpec[] = [
   { type: 'marine', squads: 4 },

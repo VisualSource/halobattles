@@ -1,4 +1,4 @@
-import { DEPLOY_STATES, ORDER_KINDS, SQUAD_STATES, unpackBits, type ClientMsg, type InitMsg, type ServerMsg, type SnapMsg } from '@rts/sim';
+import { COVER, DEPLOY_STATES, ORDER_KINDS, SQUAD_STATES, unpackBits, type ClientMsg, type InitMsg, type ServerMsg, type SnapMsg } from '@rts/sim';
 
 const SIDE_COLOR = ['#4ea1ff', '#ff6a5c'];
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16];
@@ -83,6 +83,8 @@ function frame(): void {
     if (map.blocked[i]) ctx.fillRect((i % map.cols) * map.cell, Math.floor(i / map.cols) * map.cell, map.cell, map.cell);
   }
   map.spawns.forEach((s, i) => { ctx.strokeStyle = SIDE_COLOR[i]; ctx.lineWidth = 0.5; ctx.beginPath(); ctx.arc(s.x, s.y, 6, 0, Math.PI * 2); ctx.stroke(); });
+  ctx.strokeStyle = '#b09a6a'; ctx.lineWidth = 1; // cover spots
+  for (const c of map.cover) { ctx.beginPath(); ctx.arc(c.x, c.y, COVER.r, 0, Math.PI * 2); ctx.stroke(); }
   // zones: filled by owner, arc = capture progress towards whoever is swinging it
   map.zones.forEach((z, i) => {
     const [owner, progress] = cur!.zones[i] ?? [-1, 0];

@@ -52,7 +52,7 @@ Seconds for one squad to kill another. HW1 figures are calculated with every sho
 | Attacker → target | HW1 | Ours |
 |---|---|---|
 | Marines → marines | 41 | 30 |
-| Marines → marines in cover | 327 | no cover |
+| Marines → marines in cover | 327 | 60 |
 | Marines → warthog | 45 | 56 |
 | Marines → scorpion | 671 | 98 |
 | Warthog → marines | 15 | 27 |
@@ -156,8 +156,8 @@ The agreed build order.
 | 2 | Turrets, two weapons on the Scorpion, misses that worsen on the move | **Done 2026-12-18**, see "Shooting" in [DESIGN.md](DESIGN.md) |
 | 3 | Running infantry over | **Done 2026-12-18**, see "Running infantry over" in [DESIGN.md](DESIGN.md) |
 | 4 | Leash and aggro per unit type | **Done 2026-12-19**, see "Leash and aggro" in [DESIGN.md](DESIGN.md) |
-| 5 | One ability button per unit | Medium; bots must use it too |
-| 6 | Cover as a squad mode | Medium; needs map props |
+| 5 | One ability button per unit | **Done 2026-12-19**, see "Abilities" in [DESIGN.md](DESIGN.md) |
+| 6 | Cover as a squad mode | **Done 2026-12-19**, see "Cover" in [DESIGN.md](DESIGN.md) |
 | 7 | Veterancy, at HW2's strength | Small |
 
 **Keep our softer counters for now.** Player feedback was that hard counters felt too aggressive (see "Softer counters" in [DESIGN.md](DESIGN.md)). Halo Wars can afford harder ones because its units are fast enough to leave a bad fight, and have cover and abilities to answer with. Revisit after steps 1-6.

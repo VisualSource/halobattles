@@ -1,5 +1,5 @@
 import { canHit, hitChance, mult, shotDamage } from './combat.ts';
-import { AIM_TOL, DROP_CAP, DROP_SHIP, DT, LAND_S, RAM, REINFORCE_CLEAR_R, ZONE_SIGHT, LAST_STAND, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, popCap, type Arrival } from './data.ts';
+import { AIM_TOL, COVER, COVERED, DROP_CAP, DROP_SHIP, DT, LAND_S, RAM, REINFORCE_CLEAR_R, ZONE_SIGHT, LAST_STAND, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, popCap, type Arrival } from './data.ts';
 import { FlowCache, clearLine, distanceField, groundDist, stepToward } from './flow.ts';
 import { cellIndex, dropEntry, isBlocked, nearestOpen } from './map.ts';
 import { rng } from './rng.ts';
@@ -98,7 +98,7 @@ function addSquad(w: World, side: Side, type: UnitType, p: Vec, starting = true)
   const s: Squad = {
     id: w.squads.length, side, type, units: [], order: { kind: 'none', x: p.x, y: p.y, target: -1 },
     stance: 'aggressive', anchorX: p.x, anchorY: p.y, state: 'idle', engage: -1,
-    cx: p.x, cy: p.y, hpFrac: 1, alive: true, groupSpeed: Infinity, deploy: 'mobile', deployT: 0,
+    cx: p.x, cy: p.y, hpFrac: 1, alive: true, groupSpeed: Infinity, deploy: 'mobile', deployT: 0, abilityT: 0, dashT: 0, cover: -1,
   };
   const per = Math.ceil(Math.sqrt(type.squadSize)), rows = Math.ceil(type.squadSize / per), sp = type.radius * 2 + 3;
   for (let i = 0; i < type.squadSize; i++) {
@@ -159,15 +159,87 @@ function applyCommand(w: World, c: Command): void {
     for (const s of ss) s.order = { kind: 'attack', x: t.cx, y: t.cy, target: t.id };
     return;
   }
+  if (c.kind === 'ability') {
+    if (!Number.isFinite(c.x) || !Number.isFinite(c.y)) return;
+    const p = nearestOpen(w.map, { x: c.x!, y: c.y! });
+    for (const s of ss) {
+      if (!s.type.ability || s.abilityT > 0) continue;
+      // in reach: use it and carry on with the order in hand; else go there first
+      if (!useAbility(w, s, p)) { s.order = { kind: 'ability', x: p.x, y: p.y, target: -1 }; s.groupSpeed = Infinity; }
+    }
+    return;
+  }
   if (c.kind !== 'move' && c.kind !== 'attackMove' && c.kind !== 'retreat') return;
   let x = c.x, y = c.y;
   if (c.kind === 'retreat' && (x === undefined || y === undefined)) ({ x, y } = w.map.spawns[c.side]);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
   const groupSpeed = c.kind === 'retreat' || ss.length === 1 ? Infinity : Math.min(...ss.map((s) => s.type.speed));
-  for (const [s, p] of formation(w, ss, { x: x!, y: y! })) {
+  const placed = formation(w, ss, { x: x!, y: y! });
+  if (c.kind !== 'retreat') intoCover(w, placed, { x: x!, y: y! });
+  for (const [s, p] of placed) {
     s.order = { kind: c.kind, x: p.x, y: p.y, target: -1 };
     s.groupSpeed = groupSpeed;
   }
+}
+
+/** Infantry sent next to a cover spot goes into it: the one clicked takes the nearest squad, others whoever lands beside them. */
+function intoCover(w: World, placed: [Squad, Vec][], click: Vec): void {
+  const open = new Set(placed.filter(([s]) => s.type.cls === 'infantry')), side = placed[0][0].side;
+  const from = (c: Vec, p: Vec) => Math.hypot(c.x - p.x, c.y - p.y);
+  const spots = w.map.cover.map((c, i) => ({ c, i, d: from(c, click) })).sort((a, b) => a.d - b.d);
+  for (const { c, i, d } of spots) {
+    // held by another squad of ours (an enemy's we may not know about)
+    if (w.squads.some((s) => s.alive && s.side === side && s.cover === i && !placed.some(([o]) => o === s))) continue;
+    let best: [Squad, Vec] | null = null, bd = d <= COVER.r ? Infinity : COVER.snap;
+    for (const e of open) { const k = from(c, e[1]); if (k < bd) { bd = k; best = e; } }
+    if (best) { best[1] = { ...c }; open.delete(best); }
+  }
+}
+
+/** Swaps a squad between its normal and its in-cover stats (Halo Wars' squad modes). */
+function setCover(s: Squad, spot: number): void {
+  s.cover = spot;
+  s.type = (spot < 0 ? UNIT_BY_ID : COVERED).get(s.type.id)!;
+  for (const u of s.units) u.type = s.type;
+}
+
+/** An infantry squad at rest on a free spot takes it; an order to go somewhere gives it up. */
+function updateCover(w: World, s: Squad): void {
+  const resting = s.order.kind === 'none' || s.order.kind === 'hold';
+  if (s.cover >= 0) { if (!resting) setCover(s, -1); return; }
+  if (!resting || s.type.cls !== 'infantry') return;
+  const i = w.map.cover.findIndex((c) => Math.hypot(c.x - s.cx, c.y - s.cy) <= COVER.r);
+  if (i < 0 || w.squads.some((o) => o.alive && o.cover === i)) return;
+  const c = w.map.cover[i];
+  let contested = false; // not with an enemy on it; also keeps two sides arriving together from being settled by squad id
+  w.hash.query(c.x, c.y, COVER.r, (e) => { if (e.alive && e.side !== s.side && e.type.cls !== 'air') contested = true; });
+  if (contested) return;
+  setCover(s, i);
+  s.anchorX = c.x; s.anchorY = c.y;
+}
+
+/** Uses a squad's ability on a spot. False if that is out of reach, or nobody is on his feet to do it. */
+function useAbility(w: World, s: Squad, at: Vec): boolean {
+  const ab = s.type.ability!, up = s.units.filter((u) => u.alive && u.down <= 0);
+  if (!up.length || Math.hypot(at.x - s.cx, at.y - s.cy) > ab.range) return false;
+  s.abilityT = ab.cooldown;
+  if (ab.dash) {
+    const d = Math.hypot(at.x - s.cx, at.y - s.cy) || 1, k = 1 + ab.dash.past / d; // through them, not up to them
+    const to = nearestOpen(w.map, { x: s.cx + (at.x - s.cx) * k, y: s.cy + (at.y - s.cy) * k });
+    s.dashT = ab.dash.s;
+    s.order = { kind: 'move', x: to.x, y: to.y, target: -1 };
+    s.groupSpeed = Infinity;
+    return true;
+  }
+  const shot = ab.shot!, n = s.type.squadSize > 1 ? Math.min(shot.n, up.length) : shot.n, roll = w.luck[s.side];
+  for (let i = 0; i < n; i++) {
+    const u = up[i % up.length], a = roll() * 2 * Math.PI, d = Math.sqrt(roll()) * shot.scatter;
+    const tx = at.x + Math.cos(a) * d * (s.side === 0 ? 1 : -1), ty = at.y + Math.sin(a) * d;
+    if (s.type.turret) u.aim = Math.atan2(ty - u.y, tx - u.x);
+    w.projectiles.push({ x: u.x, y: u.y, tx, ty, side: s.side, type: s.type, ability: ab, d0: Math.hypot(tx - u.x, ty - u.y) });
+    w.shots.push({ x1: u.x, y1: u.y, x2: tx, y2: ty, side: s.side, fx: 1, r: shot.splash });
+  }
+  return true;
 }
 
 /** Field population in use: squads alive, plus landings and drop ships under way (their cap is reserved at the order). */
@@ -386,8 +458,13 @@ function updateSquads(w: World): void {
         if (s.deployT <= 0) s.deploy = s.deploy === 'deploying' ? 'deployed' : 'mobile';
       }
     }
+    s.abilityT = Math.max(0, s.abilityT - DT);
+    s.dashT = Math.max(0, s.dashT - DT);
     const o = s.order;
 
+    if (o.kind === 'ability' && useAbility(w, s, o) && s.order === o) { // thrown: it stays where it threw from
+      s.order = { kind: 'none', x: s.cx, y: s.cy, target: -1 }; s.anchorX = s.cx; s.anchorY = s.cy;
+    }
     if ((o.kind === 'move' || o.kind === 'attackMove' || o.kind === 'retreat') && Math.hypot(s.cx - o.x, s.cy - o.y) < 3 + n * 0.8) {
       s.anchorX = o.x; s.anchorY = o.y;
       s.order = { kind: 'none', x: o.x, y: o.y, target: -1 };
@@ -398,12 +475,13 @@ function updateSquads(w: World): void {
       else if (visible(w, s.side, t.cx, t.cy)) { o.x = t.cx; o.y = t.cy; }
     }
 
+    updateCover(w, s);
     const chased = w.units[s.engage];
     s.engage = -1;
     const k = s.order.kind;
     // squads that must deploy to fire don't chase anything while mobile (they'd walk into the enemy unable to shoot)
     const armed = !s.type.deployTime || s.deploy === 'deployed';
-    if (armed && s.stance !== 'holdFire' && (k === 'attackMove' || k === 'attack' || (k === 'none' && s.stance === 'aggressive'))) {
+    if (armed && s.cover < 0 && s.stance !== 'holdFire' && (k === 'attackMove' || k === 'attack' || (k === 'none' && s.stance === 'aggressive'))) {
       let best = Infinity;
       // an idle squad fights only what it can reach without leaving its leash. Orders have none: the player sent them
       const ok = (e: Unit) => e.side !== s.side && canHit(s.type, e.type) && visible(w, s.side, e.x, e.y)
@@ -433,7 +511,7 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
   }
   const locked = t.deployTime > 0 && s.deploy !== 'mobile'; // deployed, deploying or packing: can't move
   const armed = !t.deployTime || s.deploy === 'deployed'; // must be deployed to fire
-  const fireAllowed = armed && s.stance !== 'holdFire' && ((o.kind !== 'retreat' && o.kind !== 'move') || t.fireOnMove);
+  const fireAllowed = armed && s.stance !== 'holdFire' && ((o.kind !== 'retreat' && o.kind !== 'move' && o.kind !== 'ability') || t.fireOnMove);
   // mobile artillery can't fire but still backs off from enemies inside its minimum range: without that it walked into
   // them, never had a target far enough to deploy for, and two of them stood on each other forever (open seed 23)
   const backOff = !fireAllowed && t.minRange > 0 && !locked && s.stance !== 'holdFire' && (o.kind === 'attack' || o.kind === 'attackMove' || o.kind === 'none');
@@ -444,7 +522,7 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
   let moved = false;
   if (locked) {
     integrate(w, u, 0, 0); // can't move, can't kite, can't back off from its minimum range
-  } else if (o.kind === 'move' || o.kind === 'retreat') {
+  } else if (o.kind === 'move' || o.kind === 'retreat' || o.kind === 'ability') {
     moved = steer(w, u, s, o.x + u.slotX, o.y + u.slotY, o.x, o.y, s.groupSpeed);
   } else if (o.kind === 'hold') {
     separate(w, u);
@@ -459,7 +537,7 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
     moved = steer(w, u, s, e.x, e.y, e.x, e.y);
   } else if (o.kind === 'attackMove' || o.kind === 'attack') {
     moved = steer(w, u, s, o.x + u.slotX, o.y + u.slotY, o.x, o.y, s.groupSpeed);
-  } else if (Math.hypot(s.anchorX + u.slotX - u.x, s.anchorY + u.slotY - u.y) > 2) {
+  } else if (Math.hypot(s.anchorX + u.slotX - u.x, s.anchorY + u.slotY - u.y) > (s.cover < 0 ? 2 : 0.6)) { // in cover: all the way in, off the sandbags
     moved = steer(w, u, s, s.anchorX + u.slotX, s.anchorY + u.slotY, s.anchorX, s.anchorY);
   } else {
     separate(w, u);
@@ -547,6 +625,9 @@ function pickTarget(w: World, u: Unit, s: Squad, coax = false): { target: Unit |
   return { target, tooClose };
 }
 
+/** Top speed right now: higher during a dash. */
+const topSpeed = (u: Unit, s: Squad) => u.type.speed * (s.dashT > 0 ? u.type.ability!.dash!.speed : 1);
+
 function steer(w: World, u: Unit, s: Squad, gx: number, gy: number, fx: number, fy: number, maxSpeed = Infinity): boolean {
   const m = w.map, t = u.type;
   const dx = gx - u.x, dy = gy - u.y, dist = Math.hypot(dx, dy);
@@ -568,7 +649,7 @@ function steer(w: World, u: Unit, s: Squad, gx: number, gy: number, fx: number, 
     }
   }
   // slow down into the goal: heavy units need their braking distance
-  let speed = Math.min(t.speed, maxSpeed) * Math.min(1, dist / 2);
+  let speed = Math.min(topSpeed(u, s), maxSpeed) * Math.min(1, dist / 2);
   if (t.turn) speed = Math.min(speed, Math.sqrt(2 * t.accel * dist));
   // cohesion: units running ahead of their squad slow down
   const spread = 4 + s.units.length;
@@ -610,7 +691,7 @@ function integrate(_w: World, u: Unit, vx: number, vy: number): void {
 }
 
 const ramming = (u: Unit) => u.type.ram > 0 && u.speed >= u.type.speed * RAM.minSpeed;
-const runsOver = (u: Unit, e: Unit) => e.side !== u.side && e.type.cls === 'infantry' && ramming(u);
+const runsOver = (u: Unit, e: Unit) => e.side !== u.side && e.type.cls === 'infantry' && !e.type.covered; // if u is ramming
 
 /** Vehicles at speed hurt enemy infantry in their path and throw them aside (each man once until he is back up). */
 function runOver(w: World, dmg: Float64Array): void {
@@ -629,12 +710,13 @@ function runOver(w: World, dmg: Float64Array): void {
       w.dealtBy[u.side][u.type.id] = (w.dealtBy[u.side][u.type.id] ?? 0) + u.type.ram;
       hits++;
     });
-    u.speed *= RAM.slow ** hits;
+    if (w.squads[u.squad].dashT <= 0) u.speed *= RAM.slow ** hits;
   }
 }
 
 function moveAll(w: World): void {
   const m = w.map, next: [Unit, number, number, number, number][] = [];
+  const ram = new Set(w.units.filter((u) => u.alive && ramming(u))); // before anyone's speed changes: read in the loop, it favoured side 0
   for (const u of w.units) {
     if (!u.alive) continue;
     const sq = w.squads[u.squad];
@@ -643,7 +725,7 @@ function moveAll(w: World): void {
     let sx = 0, sy = 0;
     w.hash.query(u.x, u.y, u.type.radius + 2.5, (o, d2) => {
       if (o === u || !o.alive || (o.type.cls === 'air') !== air) return;
-      if (runsOver(u, o) || runsOver(o, u)) return; // no shoving aside: it drives through (see runOver)
+      if ((ram.has(u) && runsOver(u, o)) || (ram.has(o) && runsOver(o, u))) return; // no shoving aside: it drives through (see runOver)
       const min = u.type.radius + o.type.radius + 0.3;
       if (d2 >= min * min) return;
       if (d2 === 0) { sx += u.id < o.id ? 1 : -1; return; }
@@ -655,7 +737,7 @@ function moveAll(w: World): void {
     if (u.type.turn) {
       // vehicles and aircraft have weight: they drive where the hull points, slow for turns, and take time to start and stop
       const want = Math.hypot(ux, uy), off = want > 0.01 ? turnTo(u, Math.atan2(uy, ux)) : 0;
-      const dv = want * Math.max(0, Math.cos(off)) - u.speed, a = u.type.accel * DT;
+      const dv = want * Math.max(0, Math.cos(off)) - u.speed, a = (u.type.accel * DT * topSpeed(u, sq)) / u.type.speed;
       u.speed += Math.min(a, Math.max(-2 * a, dv));
       ux = Math.cos(u.facing) * u.speed; uy = Math.sin(u.facing) * u.speed;
     }
@@ -668,7 +750,8 @@ function moveAll(w: World): void {
     }
     const sp = Math.hypot(vx, vy);
     if (sp < 0.01) continue;
-    if (sp > u.type.speed) { vx *= u.type.speed / sp; vy *= u.type.speed / sp; }
+    const top = topSpeed(u, sq);
+    if (sp > top) { vx *= top / sp; vy *= top / sp; }
     let nx = u.x + vx * DT, ny = u.y + vy * DT;
     if (air) {
       nx = Math.min(m.width - 0.5, Math.max(0.5, nx));
@@ -688,13 +771,17 @@ function moveAll(w: World): void {
 
 function updateProjectiles(w: World, dmg: Float64Array): void {
   w.projectiles = w.projectiles.filter((p) => {
-    const dx = p.tx - p.x, dy = p.ty - p.y, d = Math.hypot(dx, dy), stepLen = p.type.projectileSpeed * DT;
+    const dx = p.tx - p.x, dy = p.ty - p.y, d = Math.hypot(dx, dy), shot = p.ability?.shot, stepLen = (shot?.speed ?? p.type.projectileSpeed) * DT;
     if (d > stepLen) { p.x += (dx / d) * stepLen; p.y += (dy / d) * stepLen; return true; }
-    const r = Math.max(p.type.splash, 1);
+    const r = Math.max(shot?.splash ?? p.type.splash, 1);
     w.shots.push({ x1: p.tx, y1: p.ty, x2: p.tx, y2: p.ty, side: p.side, fx: 2, r });
     w.hash.query(p.tx, p.ty, r, (e, d2) => {
-      if (e.side === p.side || !canHit(p.type, e.type)) return;
-      const hit = (shotDamage(p.type, e.type) / p.type.accuracy) * (1 - 0.5 * Math.sqrt(d2) / r);
+      if (e.side === p.side || (shot ? e.type.cls === 'air' : !canHit(p.type, e.type))) return;
+      if (shot && e.type.cls === 'infantry') { // Halo Wars' ThrowUnits: ability blasts throw men off their feet
+        const d = Math.sqrt(d2) || 1;
+        e.down = RAM.downS; e.vx = ((e.x - p.tx) / d) * RAM.throwSpeed; e.vy = ((e.y - p.ty) / d) * RAM.throwSpeed;
+      }
+      const hit = (shot?.damage ?? shotDamage(p.type, e.type) / p.type.accuracy) * (1 - 0.5 * Math.sqrt(d2) / r);
       dmg[e.id] += hit;
       w.dealtBy[p.side][p.type.id] = (w.dealtBy[p.side][p.type.id] ?? 0) + hit;
     });

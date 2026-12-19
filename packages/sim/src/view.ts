@@ -13,7 +13,7 @@ export function buildView(w: World, side: Side): SideView {
       id: s.id, typeId: s.type.id, role: s.type.role, cls: s.type.cls, cx: s.cx, cy: s.cy,
       count: s.units.filter((u) => u.alive).length,
       hp: s.units.reduce((a, u) => a + (u.alive ? u.hp : 0), 0),
-      hpFrac: s.hpFrac, order: { ...s.order }, state: s.state, deploy: s.deploy,
+      hpFrac: s.hpFrac, order: { ...s.order }, state: s.state, deploy: s.deploy, abilityT: s.abilityT, dashing: s.dashT > 0, cover: s.cover,
     })),
     enemies: w.units
       .filter((u) => u.alive && u.side !== side && visible(w, side, u.x, u.y))
