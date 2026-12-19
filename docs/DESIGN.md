@@ -21,7 +21,7 @@ A standalone testbed for **Empire at War–style ground skirmish** combat and AI
 
 - TypeScript, package `sim` is pure (no Node / DOM). Authoritative server runs it; renderers only draw.
 - 20 Hz fixed tick, deterministic: seeded RNG, no `Math.random`, stable iteration order. Determinism is for replays/batch on the same Node version, not cross-machine lockstep.
-- Continuous positions on a walkability grid (4 m cells). Ground movement: flow field per destination cell (cached, shared) + separation steering + squad cohesion. Air flies direct. No elevation yet.
+- Continuous positions on a walkability grid (4 m cells). Ground movement: straight at the goal when the way is clear, else a flow field per destination cell (cached, shared) with look-ahead to cut corners; plus separation steering, squad cohesion, and turn rate + acceleration for vehicles and aircraft. Air flies direct. No elevation yet.
 - Spatial hash for neighbour/target queries. Fog = per-side visibility grid from sight radii.
 - Design scale ~60 units/side; must stay sane at 500/side.
 
@@ -62,7 +62,7 @@ Result over 30 seeds: main armies first fire at 23 s (was 44 s), 97 of 240 scout
 ### Attack = push + cover
 
 When the Commander attacks with artillery, it splits the army into two groups:
-- **Push:** everything except artillery. It attack-moves at its own group speed, no longer slowed to artillery's 3.5 m/s.
+- **Push:** everything except artillery. It attack-moves at its own group speed, no longer slowed to artillery's speed.
 - **Cover:** artillery attack-moves to a firing spot 48 m behind the push target and shells from there. The push and the watching scouts provide its vision.
 
 **Bombard, then push.** For up to 10 s (two volleys), while no enemy army unit is within 35 m of the push, the push waits on the standoff line.
@@ -83,7 +83,7 @@ When an attack starts with at least 6 push squads and nothing within 35 m, the C
 - **Main group (the "anvil"):** holds the standoff line (`pin`) while artillery shells, and fights normally if pressed. A pressed main group does **not** call the flank in early. That early recall was the first version and gave only 58 % against a non-flanking bot; letting the flank keep going gave 75 %.
 - **While the flank is out**, it's left out of the army's centre and spread, so the gather check doesn't call it back. It rejoins the army's orders when the attack ends.
 
-**Who flanks:** squads are ranked by speed first, with counter value against the enemy's remaining roster breaking ties (for example scorpion vs AA, both 5 m/s). Picking by counters first chose slow infantry; that bot lost 20/80 to the speed-first one and stopped beating non-flankers.
+**Who flanks:** squads are ranked by speed first, with counter value against the enemy's remaining roster breaking ties (for example between two types of the same speed). Picking by counters first chose slow infantry; that bot lost 20/80 to the speed-first one and stopped beating non-flankers.
 
 **Easy bots don't flank** (`noFlank`).
 
@@ -213,7 +213,7 @@ Decided 2026-12-01: zones give **reinforcements**; capture is **EaW-style**. Map
 **Bot:**
 - **Production:** buys the type with the best counter value against its estimate of the enemy, minus 1.2× that type's share of its own army. At most 2 scout and 2 artillery squads. It saves up for its pick rather than settling for something cheaper, makes one call at a time, and calls in at the owned zone nearest its army. It keeps producing with no units on the field.
 - **Expansion:** up to 2 infantry **capture teams** (`noCaptureTeams` turns them off) take free zones near no remembered enemy army, other than the zone the army is heading for. Teams are sticky, aren't split off mid-fight, and always leave the army at least 2 infantry squads. An army with infantry advances zone by zone; one without heads for the enemy (it can't take zones). An attack with nothing in sight targets enemy zones. Production keeps at least 2 infantry squads, because a side can't win without taking zones.
-  - Measured: capture teams vs none, **90 %** (54/6 on `bastion`). Bastion mirror, 100 seeds: 53/46, 1 draw at the 20 min cap (an even war of attrition: zones swapping 4–5 each, both sides rebuilding to 14–20 squads), 0 stalls. Matches average about 7.5 min, since infantry walks at 4 m/s where warthogs drove at 12.
+  - Measured: capture teams vs none, **90 %** (54/6 on `bastion`). Bastion mirror, 100 seeds: 53/46, 1 draw at the 20 min cap (an even war of attrition: zones swapping 4–5 each, both sides rebuilding to 14–20 squads), 0 stalls. Matches average about 7.5 min, since infantry walked at 4 m/s then (7.5 since 2026-12-18) where warthogs drove at 12.
 - **Enemy estimate:** the enemy's starting roster, plus what it could have spent (its start credits plus income from zones it publicly holds), minus every kill in our kill feed. Purchases are spread over the mix of enemy types seen in the last 60 s (the starting roster until we've seen any), and the total is capped by the enemy's capacity. Our own unspent credits count toward our strength the same way. Measured: the estimated enemy squad count tracks the real one closely, for example 8.1 estimated vs 7 real.
 
 **Why the bot gives up on its estimate sometimes.** With reinforcements hidden, the two sides' strength ratios are no longer reciprocal. Two identical armies each rated themselves 0.37–0.87, and with no one attacking, matches stalled. Three player-like rules break that:
@@ -476,6 +476,69 @@ EaW-style: you bring an army to the battle, and the cap decides how much of it c
 - Orbit: click "Drop ship", add cargo up to 7, Send, then left-click the point.
 - The bar shows free cap and greys out anything that won't fit. Landings are rings with the ship sinking and rising; ships in flight are boxes. The 2D view draws both, and both panels show pop/cap.
 
+### Regrouping without the shuffle, and a mop-up reveal (2026-12-18)
+
+Battle reports showed about 129 back-and-forth orders per `bastion` match, 77 of them while "gathering": squads marched 30-50 m sideways and back for the first minute. Two causes, both fixed:
+- **The gather point was re-picked every think** (the squad nearest the moving centre). It's now kept until the army is gathered (`noGatherHold` switches that off).
+- **Short group moves spun the formation.** It faced along centre -> target, which points anywhere when the two nearly coincide. Moves under 20 m (`SHORT_MOVE`) now keep facing the enemy's side. This is in the sim, so a player's short moves keep their line-up too.
+
+| 20 matches per map | Before | After |
+|---|---|---|
+| `bastion` back-and-forth orders, gathering | 1,534 | 25 |
+| `bastion` back-and-forth orders, all (per match) | 129 | 65 |
+
+What's left is mostly scouts evading and watching. Win rate vs `noGatherHold` on `bastion`: 57/63 (neutral; 120 matches).
+
+**Tried and dropped: not counting capture teams in the "gathered" check**, so the army wouldn't wait for them (it still gathers for about 70 of the first 90 s on `bastion`). It looked livelier and lost 41/77; also waiting for the teams before going near the enemy lost 36/83. Staying concentrated until the zones are taken is simply strong on this map. A livelier opening needs a map or rule reason to leave home, not a bot tweak.
+
+**Mop-up reveal:** a side with under 20 % of all its squads left (`LAST_STAND`) and nothing it can still bring down shows through the enemy's fog. Before, about 1 % of matches on `large` and `choke` ended with one or two leftover squads (usually artillery, sight 22 m) walking past each other and searching empty corners until the watchdog called a stall. Both sides and humans get the same rule; the sandbox doesn't have it. Stalls: 6 in 600 before, 0 in 900 after (`open`, `large`, `choke`).
+
+### Movement weight, health bars and deaths (2026-12-18)
+
+Mechanics first; bot work is parked until the units feel right.
+
+- **Every vehicle and aircraft is one unit** (Halo Wars: `unit count="1"` for every UNSC vehicle); the warthog first, the rest on 2026-12-18. Each carries about its old pair's totals at twice the unit cost, and the same population.
+  - Straight doubling nearly halved the counter margins: one big unit keeps its whole firepower until it dies, a pair lost half on the way. So hornet 1,440 hp (not 1,680), Scorpion 2,600 hp and 36 dps (not 3,120 and 40), anti-air 1,560 hp (not 1,680).
+  - Measured: every counter wins 24/24 duels, both ways round; 600/593 over 1,200 open-map mirror matches, 0 stalls.
+- **Flow fields, smoothed.** Units already followed flow fields, but a field only stores 8 directions, so on open ground they walked due east for 100 m and then turned 45 degrees. Now: straight at the goal if the line is clear, else steer at the furthest field cell (up to `LOOK_AHEAD`) reachable in a straight line. A marine's 177 m diagonal went from 135 degrees of turning to 0. Cost is unchanged (about 7 ms/tick at 504 units a side).
+- **Weight.** Vehicles and aircraft have `turn` (deg/s) and `accel`: they drive where the hull points, slow down for turns, pivot for about-turns and brake into their goal. Infantry still turns at once.
+- **Health bars** (3D): one per squad, as in Halo Wars, green and red below 38 % (its `hpbars.xml` value). Frame = team, white = selected; health just lost drains in white.
+- **Deaths** (3D): infantry fall over, vehicles explode into a smoking wreck, aircraft drop. The snapshot carries a death event, so a unit that only walked into the fog doesn't "die".
+- **Formation slots** reject points across a wall more strictly (1.5x the straight distance, was 2x). On `lanes` a slot in the next lane plus the permanent gather point left both armies waiting forever.
+
+### Shooting (2026-12-18)
+
+- **Turrets** (`turret`, deg/s): warthog 360, anti-air 180, Scorpion 60. The hull stays put while the gun turns. Scorpions now fire while driving. Every gun waits until it points within 8 degrees of its target (16 on the move).
+- **Two guns on the Scorpion** (`coax`): the cannon goes for vehicles first, the machine gun (35 % of the dps) for infantry. Each picks its own target.
+- **Misses** (`accuracy` 0.6): the listed `dps` is what a unit does standing still at full range. Up close it hits up to 1.5x as often, on the move half as often. A missed shot lands 2-5 m away; a missed shell still splashes there. Artillery doesn't roll: its slow shells miss moving targets anyway.
+- **Luck** comes from one random stream per side with the same seed, so `scripts/mirror.ts` still matches exactly.
+- **Models:** the viewer turns the node named `turret`. `scripts/splitturret.ts` cuts it out of a one-mesh .glb.
+- Measured: every counter keeps its winner, 101/99 over 200 mirror matches, 0 stalls. Flanking bots win 60 % against bots that don't flank (69 % in a smaller sample before), perhaps because turrets answer a flank faster.
+
+### Running infantry over (2026-12-18)
+
+Warthogs and Scorpions (`ram` 160 damage, two thirds of a marine) hurt enemy infantry they drive into at 70 % of top speed or more, as in Halo Wars. The man is thrown aside and can't act for 1.2 s; he can't be hit again until he is up. Each man costs the vehicle 15 % of its speed, so a dense crowd stops it. Below that speed units shove each other as before.
+
+- It takes a **move** order through the enemy: on attack-move a vehicle stops at gun range. Bots give no such orders, so bot matches barely changed. Teaching them is bot work, left for later.
+- Equal-cost tests, 8 seeds: warthogs driven back and forth through marines keep 77 % health, against 53 % standing and shooting. Scorpions do better shooting (92 % against 66 %). Rocket marines still beat both.
+
+### What Halo Wars and Empire at War have that we don't
+
+**Halo Wars is the lead reference for how units fight**: its numbers and a suggested build order are in [HALO-WARS.md](HALO-WARS.md). How EaW's engine uses its data (unit conversions, firing, the AI loop): [EAW-ENGINE.md](EAW-ENGINE.md).
+
+From the game files: EaW: Forces of Corruption `config.meg` XML, and the Halo Wars: Definitive Edition data published at github.com/HaloMods/HaloWarsData (branch `PC_UWP`). Ordered by how much we think each adds to the feel; none of these is decided.
+
+| Missing | What the games do |
+|---|---|
+| **Abilities** (one button per unit) | HW: warthog ram, scorpion canister shell (2,000 damage, 30 s), marine grenades and rockets (280), all on the same button. EaW: AT-ST barrage (2.5x fire rate for 10 s, 45 s recharge) |
+| **Cover** | HW marines in cover: range 25 -> 60, rifle damage x2, small-arms damage taken 1.6 -> 0.2. EaW garrisons: range x1.5 |
+| **Bursts** | EaW tanks fire 2-4 shots 0.2 s apart, then reload. Same dps, more rhythm |
+| **Veterancy** | HW: 3 levels, damage x1.15 / 1.25 / 1.35, damage taken x0.87 / 0.8 / 0.74 |
+| **Impact** | HW: explosions throw units (`ThrowUnits`) and shake the camera. EaW: damage effects at 66 % and 33 % health. Both: sound for everything; we have none |
+| **Harder counters** | EaW rockets: x5 vs tanks, x0.33 vs infantry (ours x2 / x0.35) |
+
+Squad leash and aggro (HW: marines chase to 55, scorpions 20) are the other movement rule we only approximate with `ENGAGE_PAD`.
+
 ## Match end
 
 Elimination. A **watchdog** flags *stalled* after 60 s game time with no damage and no closing of the gap between armies. Batch runs end the match as `stalled` (a test failure, logged with each Commander's goal). Live matches only log it. The watchdog never forces an attack.
@@ -524,7 +587,7 @@ Baseline (normal vs normal, open field, 100 seeds): 53/47, 0 stalls, about 94 s 
 ```
 pnpm install
 pnpm dev          # server ws://localhost:8787 + 2D view http://localhost:5173
-pnpm test         # sim tests: counter duels, determinism, 30-match side-bias guard
+pnpm test         # sim tests: counter duels, determinism, 60-match side-bias guard
 node scripts/batch.ts 100   # mirror batch: win split, stalls, avg length
 node scripts/mirror.ts      # first tick where the two sides stop being exact mirrors (MAP=large for the big map)
 node scripts/ab.ts 200 "threatRoute" "-"   # A/B two bot configs (flags from BotConfig)

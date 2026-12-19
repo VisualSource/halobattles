@@ -12,6 +12,14 @@ export function mult(a: UnitType, b: UnitType): number {
   return m * (ROLE_RESIST[b.role]?.[a.cls] ?? 1);
 }
 
-export function shotDamage(a: UnitType, b: UnitType): number {
-  return a.dps * a.cooldown * mult(a, b);
+/** Damage of one shot before misses: the main weapon's, or the second gun's. */
+export function shotDamage(a: UnitType, b: UnitType, coax = false): number {
+  const share = a.coax?.share ?? 0;
+  return a.dps * (coax ? share * a.coax!.cooldown : (1 - share) * a.cooldown) * mult(a, b);
+}
+
+/** Chance that a shot hits: `accuracy` at full range, up to 1.5x close up, halved on the move (Halo Wars halves it too). */
+export function hitChance(a: UnitType, dist: number, moving: boolean): number {
+  if (a.accuracy >= 1) return 1;
+  return Math.min(1, a.accuracy * (1.5 - 0.5 * Math.min(1, dist / a.range)) * (moving ? 0.5 : 1));
 }

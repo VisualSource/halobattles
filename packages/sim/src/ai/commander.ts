@@ -27,6 +27,7 @@ export interface BotConfig {
   routeMode?: 'safe' | 'direct';
   flankByCounter?: boolean; // A/B switch: pick flankers by counters first, speed second
   noLocalFights?: boolean; // A/B switch: in contact, judge the fight only by the global estimate
+  noGatherHold?: boolean; // A/B switch: re-pick the regroup point every think
   noLastStand?: boolean; // A/B switch: retreat even when the fight is already at our HQ
 }
 
@@ -103,6 +104,7 @@ export class Commander {
   tokens = TOKEN_CAP;
   lastTick = 0;
   goal: Goal = 'advance';
+  gatherPt: Vec | null = null; // regroup point, kept until gathered (re-picking it each think marched squads back and forth)
   waited = 0;
   attackSince = 0;
   attackEnd = -Infinity;
@@ -271,6 +273,7 @@ export class Commander {
     if (goal !== 'attack' && this.goal === 'attack') this.attackEnd = v.tick;
     if (goal === 'retreat' && this.goal === 'attack') this.failTick = v.tick;
     if (goal !== 'attack' && goal !== 'hold') { this.flank = []; this.flankStaged = false; } // flankers rejoin the army's orders
+    this.gatherPt = goal === 'gather' ? (!this.cfg.noGatherHold && this.gatherPt) || gatherAt : null;
     this.goal = goal;
 
     const toward = (from: Vec, to: Vec, len: number): Vec => {
@@ -343,7 +346,7 @@ export class Commander {
     for (const mm of this.memory.values()) if (isArmy(mm.type.id) && (!nearestSeen || dist(ac.x, ac.y, mm.x, mm.y) < dist(ac.x, ac.y, nearestSeen.x, nearestSeen.y))) nearestSeen = mm;
     if (goal === 'attack') target = nearPos ?? (nearestSeen ? { x: nearestSeen.x, y: nearestSeen.y } : null) ?? enemyZone ?? enemyHome;
     else if (goal === 'hold') target = standoff();
-    else if (goal === 'gather') target = gatherAt;
+    else if (goal === 'gather') target = this.gatherPt!;
     else if (goal === 'advance') target = toward(ac, nextZone ?? enemyHome, ADVANCE_STEP); // expand zone by zone
     else { target = toward(ac, home, 40); kind = 'move'; }
     // nobody where we expected them (usually their spawn) and no sightings: sweep the map instead of idling there

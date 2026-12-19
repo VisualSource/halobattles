@@ -1,11 +1,10 @@
+import { isBlocked } from './map.ts';
 import type { MapDef } from './types.ts';
 
 const DX = [1, -1, 0, 0, 1, 1, -1, -1];
 const DY = [0, 0, 1, -1, 1, -1, 1, -1];
 const COST = [10, 10, 10, 10, 14, 14, 14, 14];
 const OPP = [1, 0, 3, 2, 7, 6, 5, 4];
-export const FLOW_DIR_X = DX.map((d, i) => d / (i < 4 ? 1 : Math.SQRT2));
-export const FLOW_DIR_Y = DY.map((d, i) => d / (i < 4 ? 1 : Math.SQRT2));
 
 /** Per-cell direction index (0..7) towards goal, -1 = goal/unreachable. Dijkstra, no corner cutting. */
 export function buildFlow(m: MapDef, goal: number): Int8Array {
@@ -29,6 +28,18 @@ export function stepToward(m: MapDef, dir: Int8Array, cell: number): number {
   if (k < 0) return -1;
   const c = cell % m.cols;
   return (cell - c + DY[k] * m.cols) + c + DX[k];
+}
+
+/** True when a body of half-width r can go straight from a to b without touching a blocked cell. */
+export function clearLine(m: MapDef, ax: number, ay: number, bx: number, by: number, r: number): boolean {
+  const dx = bx - ax, dy = by - ay, d = Math.hypot(dx, dy), n = Math.ceil(d / (m.cell / 2));
+  if (!n) return true;
+  const px = (-dy / d) * r, py = (dx / d) * r;
+  for (let i = 1; i <= n; i++) {
+    const x = ax + (dx * i) / n, y = ay + (dy * i) / n;
+    if (isBlocked(m, x + px, y + py) || isBlocked(m, x - px, y - py)) return false;
+  }
+  return true;
 }
 
 function dijkstra(m: MapDef, goal: number, stopAt = -1): { dir: Int8Array; dist: Int32Array } {

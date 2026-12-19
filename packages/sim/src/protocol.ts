@@ -24,13 +24,13 @@ export interface SnapMsg {
   tick: number;
   speed: number;
   paused: boolean;
-  /** [id, typeIndex, side, x, y, hpFrac, facing, squad] */
+  /** [id, typeIndex, side, x, y, hpFrac, facing, squad, turret angle, seconds left knocked down] */
   units: number[][];
   /** [x, y, side] */
   proj: number[][];
-  /** [x1, y1, x2, y2, side] */
+  /** [x1, y1, x2, y2, side, fx, r, unit id (fx 3: that unit died)] */
   shots: number[][];
-  /** [id, side, cx, cy, stateIndex, orderKindIndex, orderX, orderY, typeIndex, deployIndex] */
+  /** [id, side, cx, cy, stateIndex, orderKindIndex, orderX, orderY, typeIndex, deployIndex, hpFrac of the whole squad] */
   squads: number[][];
   intents: [Intent | null, Intent | null];
   /** per zone: [owner (-1 neutral), progress -1..1] */
@@ -95,7 +95,7 @@ export function encodeSnap(w: World, shots: Shot[], intents: [Intent | null, Int
       proj: full.proj.filter((p) => p[2] === viewSide || seen(p[0], p[1])),
       shots: full.shots.filter((s) => s[4] === viewSide || seen(s[0], s[1]) || seen(s[2], s[3])),
       // enemy squads only by where they are; their orders stay hidden
-      squads: full.squads.filter((s) => shownSquads.has(s[0])).map((s) => (s[1] === viewSide ? s : [s[0], s[1], s[2], s[3], 0, 0, s[2], s[3], s[8], s[9]])),
+      squads: full.squads.filter((s) => shownSquads.has(s[0])).map((s) => (s[1] === viewSide ? s : [s[0], s[1], s[2], s[3], 0, 0, s[2], s[3], s[8], s[9], s[10]])),
       intents: viewSide === 0 ? [intents[0], null] : [null, intents[1]],
       econ: full.econ.map((e, sd) => (sd === viewSide ? e : [-1, e[1]])), // the cap follows from public zones
       pools: full.pools.map((p, sd) => (sd === viewSide ? p : null)),
@@ -111,11 +111,11 @@ export function encodeSnap(w: World, shots: Shot[], intents: [Intent | null, Int
     landings: w.landings.map((l) => [r2(l.x), r2(l.y), l.side, r2(l.t / TICK_HZ), l.ship ? 1 : 0]),
     ships: w.ships.map((s) => [s.id, r2(s.x), r2(s.y), s.side, s.back ? 1 : 0]),
     fog: [packBits(w.fog[0]), packBits(w.fog[1])],
-    units: w.units.filter((u) => u.alive).map((u) => [u.id, typeIndex.get(u.type.id)!, u.side, r2(u.x), r2(u.y), r2(u.hp / u.type.hp), r2(u.facing), u.squad]),
+    units: w.units.filter((u) => u.alive).map((u) => [u.id, typeIndex.get(u.type.id)!, u.side, r2(u.x), r2(u.y), r2(u.hp / u.type.hp), r2(u.facing), u.squad, r2(u.aim), r2(u.down)]),
     proj: w.projectiles.map((p) => [r2(p.x), r2(p.y), p.side, r2(shellHeight(p))]),
-    shots: shots.map((s) => [r2(s.x1), r2(s.y1), r2(s.x2), r2(s.y2), s.side, s.fx ?? 0, r2(s.r ?? 0)]),
+    shots: shots.map((s) => [r2(s.x1), r2(s.y1), r2(s.x2), r2(s.y2), s.side, s.fx ?? 0, r2(s.r ?? 0), s.id ?? -1]),
     squads: w.squads.filter((s) => s.alive).map((s) => [
-      s.id, s.side, r2(s.cx), r2(s.cy), SQUAD_STATES.indexOf(s.state), ORDER_KINDS.indexOf(s.order.kind), r2(s.order.x), r2(s.order.y), typeIndex.get(s.type.id)!, DEPLOY_STATES.indexOf(s.deploy),
+      s.id, s.side, r2(s.cx), r2(s.cy), SQUAD_STATES.indexOf(s.state), ORDER_KINDS.indexOf(s.order.kind), r2(s.order.x), r2(s.order.y), typeIndex.get(s.type.id)!, DEPLOY_STATES.indexOf(s.deploy), r2(s.hpFrac),
     ]),
   };
 }

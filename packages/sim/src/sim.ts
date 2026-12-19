@@ -1,6 +1,6 @@
-import { canHit, mult, shotDamage } from './combat.ts';
-import { DROP_CAP, DROP_SHIP, DT, ENGAGE_PAD, LAND_S, REINFORCE_CLEAR_R, ZONE_SIGHT, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, popCap, type Arrival } from './data.ts';
-import { FLOW_DIR_X, FLOW_DIR_Y, FlowCache, distanceField, groundDist } from './flow.ts';
+import { canHit, hitChance, mult, shotDamage } from './combat.ts';
+import { AIM_TOL, DROP_CAP, DROP_SHIP, DT, ENGAGE_PAD, LAND_S, RAM, REINFORCE_CLEAR_R, ZONE_SIGHT, LAST_STAND, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, popCap, type Arrival } from './data.ts';
+import { FlowCache, clearLine, distanceField, groundDist, stepToward } from './flow.ts';
 import { cellIndex, dropEntry, isBlocked, nearestOpen } from './map.ts';
 import { rng } from './rng.ts';
 import { SpatialHash } from './spatial.ts';
@@ -10,6 +10,7 @@ export interface World {
   tick: number;
   seed: number;
   rand: () => number;
+  luck: [() => number, () => number]; // hit rolls per side, same seed: mirrored armies roll alike
   map: MapDef;
   units: Unit[]; // index === id
   squads: Squad[]; // index === id
@@ -46,7 +47,7 @@ const STANCES: Stance[] = ['aggressive', 'defensive', 'holdFire'];
 export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[], ArmySpec[]]; jitter?: number; arrivals?: Arrival[] }): World {
   const m = o.map;
   const w: World = {
-    tick: 0, seed: o.seed, rand: rng(o.seed), map: m, units: [], squads: [], projectiles: [],
+    tick: 0, seed: o.seed, rand: rng(o.seed), luck: [rng(o.seed ^ 0x5bd1e995), rng(o.seed ^ 0x5bd1e995)], map: m, units: [], squads: [], projectiles: [],
     pending: [], commandLog: [], shots: [],
     fog: [new Uint8Array(m.cols * m.rows), new Uint8Array(m.cols * m.rows)],
     hash: new SpatialHash(m.width, m.height), flow: new FlowCache(m),
@@ -105,7 +106,7 @@ function addSquad(w: World, side: Side, type: UnitType, p: Vec, starting = true)
     const at = nearestOpen(w.map, { x: p.x + slotX, y: p.y + slotY }); // never spawn inside rock
     const u: Unit = {
       id: w.units.length, type, side, squad: s.id, x: at.x, y: at.y, facing: side === 0 ? 0 : Math.PI,
-      hp: type.hp, cooldown: 0, windup: 0, target: -1, slotX, slotY, vx: 0, vy: 0, alive: true,
+      hp: type.hp, cooldown: 0, windup: 0, target: -1, aim: side === 0 ? 0 : Math.PI, down: 0, cooldown2: 0, target2: -1, slotX, slotY, vx: 0, vy: 0, speed: 0, alive: true,
     };
     w.units.push(u);
     s.units.push(u);
@@ -255,6 +256,8 @@ function updateDeployment(w: World): void {
 const RANK_GROUP = ['front', 'mid', 'back'];
 const RANK_GROUP_OF: Record<string, number> = { antiAir: 1, artillery: 2 };
 const RANK_WIDTH = 6;
+const SHORT_MOVE = 20; // m
+const LOOK_AHEAD = 12; // flow-field cells a unit looks ahead to cut corners
 
 /** Spreads a group of squads into ranks behind a point: line units in front, AA in the middle, artillery at the back. */
 function formation(w: World, ss: Squad[], to: Vec): [Squad, Vec][] {
@@ -264,14 +267,16 @@ function formation(w: World, ss: Squad[], to: Vec): [Squad, Vec][] {
   const centre = nearestOpen(w.map, to), field = distanceField(w.map, cellIndex(w.map, centre.x, centre.y)).dist;
   const reachable = (p: Vec) => {
     const d = field[cellIndex(w.map, p.x, p.y)];
-    return d !== 0x7fffffff && (d / 10) * w.map.cell <= 2 * Math.hypot(p.x - centre.x, p.y - centre.y) + 2 * w.map.cell;
+    return d !== 0x7fffffff && (d / 10) * w.map.cell <= 1.5 * Math.hypot(p.x - centre.x, p.y - centre.y) + w.map.cell; // 2x let a slot into the next lane: never "gathered", both armies waited forever
   };
   let gx = 0, gy = 0;
   for (const s of ss) { gx += s.cx; gy += s.cy; }
   gx /= ss.length; gy /= ss.length;
   let dx = to.x - gx, dy = to.y - gy;
   const d = Math.hypot(dx, dy);
-  if (d < 1) { dx = ss[0].side === 0 ? 1 : -1; dy = 0; } else { dx /= d; dy /= d; }
+  // a short move keeps the ranks facing the enemy's side: the line centre -> target points anywhere when they nearly
+  // coincide, so every regroup spun the formation and squads swapped ends
+  if (d < SHORT_MOVE) { dx = ss[0].side === 0 ? 1 : -1; dy = 0; } else { dx /= d; dy /= d; }
   // lateral axis always points to +y so both sides' line-ups mirror like the map does (else marines face hornets)
   let px = -dy, py = dx;
   if (py < 0 || (py === 0 && px < 0)) { px = -px; py = -py; }
@@ -309,6 +314,7 @@ export function step(w: World, cmds: Command[] = []): void {
   // phased so no unit sees another's same-tick move: everyone aims/fires and picks a velocity from one snapshot, then all move
   const dmg = new Float64Array(w.units.length);
   for (const u of w.units) if (u.alive) updateUnit(w, u, w.squads[u.squad], dmg);
+  runOver(w, dmg);
   moveAll(w);
   updateProjectiles(w, dmg);
 
@@ -323,6 +329,7 @@ export function step(w: World, cmds: Command[] = []): void {
     total += d;
     if (u.hp <= 0) {
       u.alive = false;
+      w.shots.push({ x1: u.x, y1: u.y, x2: u.x, y2: u.y, side: u.side, fx: 3, r: u.type.radius, id: u.id });
       const killer = (1 - u.side) as Side; // kill feed: no friendly fire, so every death is the other side's kill
       w.kills[killer][u.type.id] = (w.kills[killer][u.type.id] ?? 0) + 1;
     }
@@ -346,11 +353,15 @@ export function step(w: World, cmds: Command[] = []): void {
   const alive = [0, 0];
   for (const u of w.units) if (u.alive) alive[u.side]++;
   for (const x of [...w.landings, ...w.ships]) alive[x.side]++;
-  const canDeploy = (sd: Side) => w.zones.some((z) => z.owner === sd) && (Object.values(w.reserve[sd]).some((n) => n > 0)
-    || (w.orbit[sd].ships > 0 && Object.entries(w.orbit[sd].units).some(([id, n]) => n > 0 && UNIT_BY_ID.get(id)!.cls !== 'air')));
-  const out = ([0, 1] as Side[]).map((sd) => !alive[sd] && !canDeploy(sd));
+  const out = ([0, 1] as Side[]).map((sd) => !alive[sd] && !canDeploy(w, sd));
   if (!w.sandbox && (out[0] || out[1])) w.winner = out[0] && out[1] ? -1 : out[0] ? 1 : 0;
   w.tick++;
+}
+
+/** Can this side still bring anything down: a zone to land at, and a reserve or a drop ship with ground cargo. */
+function canDeploy(w: World, sd: Side): boolean {
+  return w.zones.some((z) => z.owner === sd) && (Object.values(w.reserve[sd]).some((n) => n > 0)
+    || (w.orbit[sd].ships > 0 && Object.entries(w.orbit[sd].units).some(([id, n]) => n > 0 && UNIT_BY_ID.get(id)!.cls !== 'air')));
 }
 
 function updateSquads(w: World): void {
@@ -407,6 +418,13 @@ function updateSquads(w: World): void {
 function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
   const t = u.type, o = s.order;
   u.cooldown = Math.max(0, u.cooldown - DT);
+  u.cooldown2 = Math.max(0, u.cooldown2 - DT);
+  if (u.down > 0) { // run over: slides to a stop, then gets up
+    u.down = Math.max(0, u.down - DT);
+    u.vx *= 0.85; u.vy *= 0.85;
+    u.target = -1; u.windup = 0;
+    return;
+  }
   const locked = t.deployTime > 0 && s.deploy !== 'mobile'; // deployed, deploying or packing: can't move
   const armed = !t.deployTime || s.deploy === 'deployed'; // must be deployed to fire
   const fireAllowed = armed && s.stance !== 'holdFire' && ((o.kind !== 'retreat' && o.kind !== 'move') || t.fireOnMove);
@@ -444,8 +462,7 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
   const ship = t.role === 'antiAir' && fireAllowed ? w.ships.find((sh) => sh.side !== u.side && Math.hypot(sh.x - u.x, sh.y - u.y) <= t.range && visible(w, u.side, sh.x, sh.y)) : undefined;
   if (ship && !moved) { // anti-air takes a drop ship over anything else (only it can)
     u.windup += DT;
-    u.facing = Math.atan2(ship.y - u.y, ship.x - u.x);
-    if (u.windup >= t.windup && u.cooldown <= 0) {
+    if (aimAt(u, ship, moved) && u.windup >= t.windup && u.cooldown <= 0) {
       u.cooldown = t.cooldown;
       const hit = shotDamage(t, DROP_SHIP);
       ship.dmg += hit;
@@ -454,29 +471,59 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
     }
   } else if (target && (!moved || t.fireOnMove)) {
     u.windup += DT; // wind-up only resets when the unit moves
-    if (!moved) u.facing = Math.atan2(target.y - u.y, target.x - u.x);
-    if (u.windup >= t.windup && u.cooldown <= 0) {
+    if (aimAt(u, target, moved) && u.windup >= t.windup && u.cooldown <= 0) {
       u.cooldown = t.cooldown;
       if (t.projectileSpeed > 0) {
-        w.projectiles.push({ x: u.x, y: u.y, tx: target.x, ty: target.y, side: u.side, type: t, d0: Math.hypot(target.x - u.x, target.y - u.y) });
-        w.shots.push({ x1: u.x, y1: u.y, x2: target.x, y2: target.y, side: u.side, fx: 1, r: t.splash });
-      }
-      else {
-        const hit = shotDamage(t, target.type);
-        dmg[target.id] += hit;
-        w.dealtBy[u.side][t.id] = (w.dealtBy[u.side][t.id] ?? 0) + hit;
-        w.shots.push({ x1: u.x, y1: u.y, x2: target.x, y2: target.y, side: u.side });
-      }
+        const at = aimPoint(w, u, target, moved);
+        w.projectiles.push({ x: u.x, y: u.y, tx: at.x, ty: at.y, side: u.side, type: t, d0: Math.hypot(at.x - u.x, at.y - u.y) });
+        w.shots.push({ x1: u.x, y1: u.y, x2: at.x, y2: at.y, side: u.side, fx: 1, r: t.splash });
+      } else fireInstant(w, u, target, moved, dmg, false);
     }
   } else {
     u.windup = 0;
+    if (t.turret) u.aim = turned(u.aim, u.facing, t.turret, u.side).angle; // nothing to shoot: the gun swings back to the front
   }
+  if (t.coax) {
+    // shortcut: the second gun has no angle of its own, it fires any way round; give it one if a model ever shows it
+    const second = fireAllowed ? pickTarget(w, u, s, true).target : null;
+    u.target2 = second ? second.id : -1;
+    if (second && u.cooldown2 <= 0) { u.cooldown2 = t.coax.cooldown; fireInstant(w, u, second, moved, dmg, true); }
+  }
+  if (!t.turret) u.aim = u.facing;
+}
+
+/** Turns the gun (turret, or the hull of a unit standing still) towards a point. True once it is close enough to fire. */
+function aimAt(u: Unit, at: Vec, moved: boolean): boolean {
+  const t = u.type, angle = Math.atan2(at.y - u.y, at.x - u.x);
+  let off: number;
+  if (t.turret) { const r = turned(u.aim, angle, t.turret, u.side); u.aim = r.angle; off = r.left; }
+  else if (!moved) off = turnTo(u, angle);
+  else if (t.turn) off = Math.atan2(Math.sin(angle - u.facing), Math.cos(angle - u.facing));
+  else off = 0;
+  return Math.abs(off) <= ((moved ? AIM_TOL.moving : AIM_TOL.still) * Math.PI) / 180 + 1e-9;
+}
+
+/** Where a shot goes: the target, or on a miss a spot 2-5 m beside it. Rolls come from the side's own stream, so mirrored armies roll alike. */
+function aimPoint(w: World, u: Unit, e: Unit, moving: boolean): Vec & { hit: boolean } {
+  const chance = hitChance(u.type, Math.hypot(e.x - u.x, e.y - u.y), moving), roll = w.luck[u.side];
+  if (chance >= 1 || roll() < chance) return { x: e.x, y: e.y, hit: true };
+  const a = roll() * 2 * Math.PI, d = e.type.radius + 2 + roll() * 3;
+  return { x: e.x + Math.cos(a) * d * (u.side === 0 ? 1 : -1), y: e.y + Math.sin(a) * d, hit: false };
+}
+
+function fireInstant(w: World, u: Unit, e: Unit, moving: boolean, dmg: Float64Array, coax: boolean): void {
+  const at = aimPoint(w, u, e, moving);
+  w.shots.push({ x1: u.x, y1: u.y, x2: at.x, y2: at.y, side: u.side });
+  if (!at.hit) return;
+  const hit = shotDamage(u.type, e.type, coax) / u.type.accuracy; // dps already counts the misses
+  dmg[e.id] += hit;
+  w.dealtBy[u.side][u.type.id] = (w.dealtBy[u.side][u.type.id] ?? 0) + hit;
 }
 
 const NO_TARGET = { target: null, tooClose: null };
 
-function pickTarget(w: World, u: Unit, s: Squad): { target: Unit | null; tooClose: Unit | null } {
-  const t = u.type;
+function pickTarget(w: World, u: Unit, s: Squad, coax = false): { target: Unit | null; tooClose: Unit | null } {
+  const t = u.type, current = coax ? u.target2 : u.target, prefers = coax ? t.coax!.prefers : t.prefers;
   let target: Unit | null = null, tooClose: Unit | null = null, best = -Infinity, closest = Infinity;
   const focusSquad = s.order.kind === 'attack' ? s.order.target : s.engage >= 0 ? w.units[s.engage].squad : -1;
   w.hash.query(u.x, u.y, t.range + 5, (e, d2) => {
@@ -484,9 +531,10 @@ function pickTarget(w: World, u: Unit, s: Squad): { target: Unit | null; tooClos
     const d = Math.sqrt(d2);
     if (d < t.minRange) { if (d < closest) { closest = d; tooClose = e; } return; }
     // hysteresis: a current target stays valid 2 m past range, or units flicker at the edge and never finish a wind-up
-    if (d > t.range + e.type.radius + (e.id === u.target ? 2 : 0)) return;
+    if (d > t.range + e.type.radius + (e.id === current ? 2 : 0)) return;
     let score = mult(t, e.type) * 10 - d / t.range + (1 - e.hp / e.type.hp) * 2;
-    if (e.id === u.target) score += 1.5;
+    if (e.id === current) score += 1.5;
+    if (e.type.cls === prefers) score += 5; // outweighs the class multipliers: each gun goes for what it's for
     if (e.squad === focusSquad) score += s.order.kind === 'attack' ? 20 : 1;
     if (score > best) { best = score; target = e; }
   });
@@ -498,11 +546,24 @@ function steer(w: World, u: Unit, s: Squad, gx: number, gy: number, fx: number, 
   const dx = gx - u.x, dy = gy - u.y, dist = Math.hypot(dx, dy);
   if (dist < 0.4) { separate(w, u); return false; }
   let vx = dx / dist, vy = dy / dist;
-  if (t.cls !== 'air' && Math.hypot(fx - u.x, fy - u.y) > m.cell * 2) {
-    const k = w.flow.get(cellIndex(m, fx, fy))[cellIndex(m, u.x, u.y)];
-    if (k >= 0) { vx = FLOW_DIR_X[k]; vy = FLOW_DIR_Y[k]; }
+  const r = Math.min(t.radius, m.cell * 0.4);
+  if (t.cls !== 'air' && Math.hypot(fx - u.x, fy - u.y) > m.cell * 2 && !clearLine(m, u.x, u.y, gx, gy, r)) {
+    // something is in the way: follow the flow field, but steer at the furthest cell ahead on it that we can reach in a
+    // straight line. The field only knows 8 directions, so following it cell by cell zig-zagged round every wall
+    const field = w.flow.get(cellIndex(m, fx, fy));
+    let cell = cellIndex(m, u.x, u.y);
+    for (let i = 0; i < LOOK_AHEAD; i++) {
+      cell = stepToward(m, field, cell);
+      if (cell < 0) break;
+      const c = cell % m.cols, x = (c + 0.5) * m.cell, y = ((cell - c) / m.cols + 0.5) * m.cell;
+      if (i && !clearLine(m, u.x, u.y, x, y, r)) break; // the next cell itself is always reachable
+      const d = Math.hypot(x - u.x, y - u.y);
+      if (d > 0.1) { vx = (x - u.x) / d; vy = (y - u.y) / d; }
+    }
   }
+  // slow down into the goal: heavy units need their braking distance
   let speed = Math.min(t.speed, maxSpeed) * Math.min(1, dist / 2);
+  if (t.turn) speed = Math.min(speed, Math.sqrt(2 * t.accel * dist));
   // cohesion: units running ahead of their squad slow down
   const spread = 4 + s.units.length;
   if ((u.x - s.cx) ** 2 + (u.y - s.cy) ** 2 > spread * spread && dist < Math.hypot(gx - s.cx, gy - s.cy)) speed *= 0.5;
@@ -520,10 +581,50 @@ function separate(w: World, u: Unit): void {
   integrate(w, u, 0, 0);
 }
 
+/** Turns towards an angle at the unit's turn rate (at once for types without one). Returns the angle still to go. */
+function turnTo(u: Unit, angle: number): number {
+  if (!u.type.turn) { u.facing = angle; return 0; }
+  const r = turned(u.facing, angle, u.type.turn, u.side);
+  u.facing = r.angle;
+  return r.left;
+}
+
+/** One tick of turning from one angle towards another at a rate in deg/s. */
+function turned(from: number, to: number, rate: number, side: Side): { angle: number; left: number } {
+  let d = Math.atan2(Math.sin(to - from), Math.cos(to - from));
+  if (Math.abs(d) > Math.PI - 1e-6) d = side === 0 ? Math.PI : -Math.PI; // about-turn: mirrored sides turn mirrored ways
+  const max = ((rate * Math.PI) / 180) * DT, s = Math.min(max, Math.max(-max, d));
+  return { angle: from + s, left: d - s };
+}
+
 /** Records the unit's desired velocity; moveAll applies it. */
 function integrate(_w: World, u: Unit, vx: number, vy: number): void {
   u.vx = vx;
   u.vy = vy;
+}
+
+const ramming = (u: Unit) => u.type.ram > 0 && u.speed >= u.type.speed * RAM.minSpeed;
+const runsOver = (u: Unit, e: Unit) => e.side !== u.side && e.type.cls === 'infantry' && ramming(u);
+
+/** Vehicles at speed hurt enemy infantry in their path and throw them aside (each man once until he is back up). */
+function runOver(w: World, dmg: Float64Array): void {
+  for (const u of w.units) {
+    if (!u.alive || !ramming(u)) continue;
+    const fx = Math.cos(u.facing), fy = Math.sin(u.facing);
+    let hits = 0;
+    w.hash.query(u.x, u.y, u.type.radius + 1.5, (e, d2) => {
+      const dx = e.x - u.x, dy = e.y - u.y;
+      if (e.down > 0 || !runsOver(u, e) || d2 > (u.type.radius + e.type.radius + 0.3) ** 2 || dx * fx + dy * fy < 0) return;
+      const left = fx * dy - fy * dx, out = left !== 0 ? Math.sign(left) : u.side === 0 ? 1 : -1; // thrown to the side he stands on
+      e.vx = (fx * 0.6 - fy * out * 0.8) * RAM.throwSpeed;
+      e.vy = (fy * 0.6 + fx * out * 0.8) * RAM.throwSpeed;
+      e.down = RAM.downS;
+      dmg[e.id] += u.type.ram;
+      w.dealtBy[u.side][u.type.id] = (w.dealtBy[u.side][u.type.id] ?? 0) + u.type.ram;
+      hits++;
+    });
+    u.speed *= RAM.slow ** hits;
+  }
 }
 
 function moveAll(w: World): void {
@@ -536,6 +637,7 @@ function moveAll(w: World): void {
     let sx = 0, sy = 0;
     w.hash.query(u.x, u.y, u.type.radius + 2.5, (o, d2) => {
       if (o === u || !o.alive || (o.type.cls === 'air') !== air) return;
+      if (runsOver(u, o) || runsOver(o, u)) return; // no shoving aside: it drives through (see runOver)
       const min = u.type.radius + o.type.radius + 0.3;
       if (d2 >= min * min) return;
       if (d2 === 0) { sx += u.id < o.id ? 1 : -1; return; }
@@ -543,7 +645,15 @@ function moveAll(w: World): void {
       sx += ((u.x - o.x) / d) * push;
       sy += ((u.y - o.y) / d) * push;
     });
-    let vx = u.vx + sx * u.type.speed * 1.5, vy = u.vy + sy * u.type.speed * 1.5;
+    let ux = u.vx, uy = u.vy;
+    if (u.type.turn) {
+      // vehicles and aircraft have weight: they drive where the hull points, slow for turns, and take time to start and stop
+      const want = Math.hypot(ux, uy), off = want > 0.01 ? turnTo(u, Math.atan2(uy, ux)) : 0;
+      const dv = want * Math.max(0, Math.cos(off)) - u.speed, a = u.type.accel * DT;
+      u.speed += Math.min(a, Math.max(-2 * a, dv));
+      ux = Math.cos(u.facing) * u.speed; uy = Math.sin(u.facing) * u.speed;
+    }
+    let vx = ux + sx * u.type.speed * 1.5, vy = uy + sy * u.type.speed * 1.5;
     const stuck = !air && isBlocked(m, u.x, u.y);
     if (stuck) {
       // inside a wall: only walk out to the nearest open cell (moving freely here let units tunnel through walls)
@@ -566,7 +676,7 @@ function moveAll(w: World): void {
   }
   for (const [u, nx, ny, vx, vy] of next) {
     u.x = nx; u.y = ny;
-    if (Math.hypot(vx, vy) > 0.3) u.facing = Math.atan2(vy, vx);
+    if (!u.type.turn && Math.hypot(vx, vy) > 0.3) u.facing = Math.atan2(vy, vx);
   }
 }
 
@@ -578,7 +688,7 @@ function updateProjectiles(w: World, dmg: Float64Array): void {
     w.shots.push({ x1: p.tx, y1: p.ty, x2: p.tx, y2: p.ty, side: p.side, fx: 2, r });
     w.hash.query(p.tx, p.ty, r, (e, d2) => {
       if (e.side === p.side || !canHit(p.type, e.type)) return;
-      const hit = shotDamage(p.type, e.type) * (1 - 0.5 * Math.sqrt(d2) / r);
+      const hit = (shotDamage(p.type, e.type) / p.type.accuracy) * (1 - 0.5 * Math.sqrt(d2) / r);
       dmg[e.id] += hit;
       w.dealtBy[p.side][p.type.id] = (w.dealtBy[p.side][p.type.id] ?? 0) + hit;
     });
@@ -628,6 +738,13 @@ function updateFog(w: World): void {
     }
   };
   for (const u of w.units) if (u.alive) reveal(w.fog[u.side], u.x, u.y, u.type.sight);
+  // mop-up: a side down to under LAST_STAND of all its squads, with nothing left to bring down, shows on the enemy's map.
+  // Two leftover artillery squads walked past each other in the fog and the match never ended (~1 % of open-map matches)
+  for (const sd of [0, 1] as Side[]) {
+    const all = w.squads.filter((s) => s.side === sd), left = all.filter((s) => s.alive);
+    if (w.sandbox || left.length >= all.length * LAST_STAND || canDeploy(w, sd)) continue;
+    for (const s of left) for (const u of s.units) if (u.alive) w.fog[1 - sd][cellIndex(m, u.x, u.y)] = 1;
+  }
   for (const z of w.zones) if (z.owner !== -1) reveal(w.fog[z.owner], z.x, z.y, ZONE_SIGHT); // a held zone is an outpost: it keeps watch
 }
 

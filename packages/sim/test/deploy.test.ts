@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { MAPS, TICK_HZ, UNIT_BY_ID, createWorld, step, type Command, type World } from '../src/index.ts';
+import { MAPS, TICK_HZ, UNIT_BY_ID, createWorld, spawnSquad, step, type Command, type World } from '../src/index.ts';
 
-// side 0 artillery at x 32, side 1 marines parked 20 m away: inside its own 22 m sight (no spotter needed), outside min range 15
+// side 0 artillery, side 1 marines parked 32 m away: outside its min range (25) but also its sight (22), so a marine squad spots
 function setup(): World {
   const w = createWorld({ map: MAPS.open(), seed: 1, jitter: 0, armies: [[{ type: 'artillery', squads: 1 }], [{ type: 'marine', squads: 1 }]] });
   const art = w.squads[0];
-  for (const u of w.units) if (u.side === 1) { u.x = art.cx + 20; u.y = art.cy; }
-  for (const s of w.squads) if (s.side === 1) s.stance = 'holdFire';
+  for (const u of w.units) if (u.side === 1) { u.x = art.cx + 32; u.y = art.cy; }
+  w.sandbox = true; spawnSquad(w, 0, 'marine', art.cx + 14, art.cy + 8); w.sandbox = false;
+  for (const s of w.squads) if (s.id > 0) s.stance = 'holdFire';
   step(w, [{ side: 1, squads: [1], kind: 'hold' }]); // stay put (an idle squad walks back to its anchor)
   return w;
 }

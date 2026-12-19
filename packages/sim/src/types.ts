@@ -12,11 +12,18 @@ export interface UnitType {
   model: string; // .glb basename, '' = placeholder
   hp: number;
   speed: number; // m/s
+  turn: number; // deg/s the hull turns; 0 = turns and starts at once (infantry)
+  accel: number; // m/s² (only with turn > 0); brakes twice as hard
   radius: number;
   sight: number;
   range: number;
   minRange: number;
-  dps: number;
+  dps: number; // all weapons together, standing still at full range (closer hits more often, moving less)
+  accuracy: number; // share of shots that hit standing still at full range; 1 = never rolls
+  turret: number; // deg/s the gun turns on its own; 0 = the hull (or the man) aims
+  prefers?: UnitClass; // main weapon's favourite target
+  ram: number; // damage to enemy infantry it drives into at speed; 0 = can't
+  coax?: { share: number; cooldown: number; prefers: UnitClass }; // second gun: its share of dps; aims by itself, instant hits
   cooldown: number; // s between shots
   windup: number; // s standing still before a shot
   hitsGround: boolean;
@@ -67,10 +74,15 @@ export interface Unit {
   cooldown: number;
   windup: number;
   target: number; // unit id or -1
+  aim: number; // where the turret points (world angle); = facing without a turret
+  down: number; // s until back on its feet after being run over; can't act meanwhile
+  cooldown2: number; // second gun
+  target2: number;
   slotX: number;
   slotY: number;
   vx: number; // desired velocity this tick
   vy: number;
+  speed: number; // current speed along facing (types with turn > 0)
   alive: boolean;
 }
 
@@ -119,8 +131,8 @@ export interface Projectile {
   d0: number; // distance at launch (viewers draw artillery arcs from it)
 }
 
-/** fx (viewers only): 0 instant hit, 1 shell launched (x1,y1 gun, x2,y2 aim point), 2 shell landed at x2,y2 with splash r */
-export interface Shot { x1: number; y1: number; x2: number; y2: number; side: Side; fx?: 1 | 2; r?: number }
+/** fx (viewers only): 0 instant hit, 1 shell launched (x1,y1 gun, x2,y2 aim point), 2 shell landed at x2,y2 with splash r, 3 unit `id` died here */
+export interface Shot { x1: number; y1: number; x2: number; y2: number; side: Side; fx?: 1 | 2 | 3; r?: number; id?: number }
 
 export interface ArmySpec { type: string; squads: number }
 

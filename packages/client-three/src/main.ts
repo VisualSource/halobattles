@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { DEPLOY_STATES, DROP_CAP, LAND_S, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type SnapMsg, type UnitType } from '@rts/sim';
+import { DEPLOY_STATES, DROP_CAP, LAND_S, RAM, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type SnapMsg, type UnitType } from '@rts/sim';
 
 // Sim coordinates are (x, y) metres on the ground; three.js uses x right, y up, z = sim y.
 const SIDE_COLOR = [new THREE.Color('#4ea1ff'), new THREE.Color('#ff6a5c')];
@@ -68,12 +68,17 @@ function makeBody(t: UnitType): THREE.Object3D {
   barrel.rotation.x = Math.PI / 2.2;
   barrel.name = 'barrel'; // artillery raises it when deployed (see frame)
   barrel.position.set(0, size * 0.45, size * 0.25);
-  g.add(barrel);
+  const turret = new THREE.Group();
+  turret.name = 'turret';
+  turret.add(barrel);
+  g.add(turret);
   return g;
 }
 
 // ---------- per-map scene ----------
-interface UnitObj { root: THREE.Group; body: THREE.Object3D; ring: THREE.Mesh; type: UnitType; placeholder: boolean; side: number; squad: number }
+interface UnitObj { root: THREE.Group; body: THREE.Object3D; ring: THREE.Mesh; type: UnitType; placeholder: boolean; side: number; squad: number; seen?: boolean }
+const WRECK_S = 4; // s a dead unit stays before it's gone
+const wrecks = new Set<UnitObj & { t0: number; puff: number }>();
 const units = new Map<number, UnitObj>();
 const ringGeo = new THREE.RingGeometry(0.8, 1, 24).rotateX(-Math.PI / 2);
 let zoneArcs: THREE.Mesh[] = [], zoneDiscs: THREE.Mesh[] = [];
@@ -84,7 +89,7 @@ function buildMap(m: InitMsg['map']): void {
   scene.remove(world);
   world = new THREE.Group();
   scene.add(world);
-  units.clear();
+  units.clear(); wrecks.clear(); barLag.clear();
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(m.width, m.height).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#3b4a32', roughness: 1 }));
   ground.position.set(m.width / 2, 0, m.height / 2);
   world.add(ground);
@@ -230,7 +235,11 @@ function onSnap(m: SnapMsg): void {
     world.add(root);
     units.set(u[0], { root, body, ring, type, placeholder: !!type.model && !templates.has(type.model), side: u[2], squad: u[7] });
   }
-  for (const [id, o] of units) if (!alive.has(id)) { world.remove(o.root); units.delete(id); }
+  const died = new Set(m.shots.filter((s) => s[5] === 3).map((s) => s[7])); // gone without dying = lost in the fog
+  for (const [id, o] of units) if (!alive.has(id)) {
+    units.delete(id);
+    if (died.has(id) && o.root.visible) wreck(o); else world.remove(o.root);
+  }
   // zones
   m.zones.forEach(([owner, progress], i) => {
     (zoneDiscs[i].material as THREE.MeshBasicMaterial).color = owner < 0 ? new THREE.Color('#ffffff') : SIDE_COLOR[owner];
@@ -256,6 +265,7 @@ function onSnap(m: SnapMsg): void {
   const pos: number[] = [], col: number[] = [];
   for (const s of m.shots) {
     const c = SIDE_COLOR[s[4]];
+    if (s[5] === 3) continue; // a death: see wreck()
     if (s[5] === 2) { flash(s[2], s[3], Math.max(s[6], 1.5), '#ff9a3c', 450, 1); continue; } // shell lands: blast the size of its splash
     flash(s[0], s[1], s[5] === 1 ? 1 + s[6] * 0.35 : 0.6, s[5] === 1 ? '#fff1b0' : '#ffe9a0', s[5] === 1 ? 160 : 90, s[5] === 1 ? 2.2 : 1.5); // muzzle flash
     if (s[5] === 1) continue; // the shell itself is drawn in flight
@@ -282,20 +292,33 @@ function onSnap(m: SnapMsg): void {
 }
 
 // ---------- frame ----------
+let lastFrame = performance.now();
 function frame(): void {
   requestAnimationFrame(frame);
+  const dt = Math.min(0.1, (performance.now() - lastFrame) / 1000);
+  lastFrame = performance.now();
   panCamera();
   for (const f of [...flashes]) {
     const a = (performance.now() - f.userData.t0) / f.userData.ms;
     if (a >= 1) { world.remove(f); (f.material as THREE.Material).dispose(); flashes.delete(f); }
     else { f.scale.setScalar(f.userData.size * (0.6 + 0.8 * a)); (f.material as THREE.MeshBasicMaterial).opacity = 1 - a; }
   }
+  for (const o of [...wrecks]) { // the dead fall or burn, then sink away
+    const s = (performance.now() - o.t0) / 1000, inf = o.type.cls === 'infantry';
+    if (s > WRECK_S) { world.remove(o.root); wrecks.delete(o); continue; }
+    if (o.type.cls === 'air') o.root.position.y = Math.max(0, AIR_H - 10 * s * s); // shot down: drops, then burns
+    if (inf) o.body.rotation.x = -Math.min(1, s * 4) * Math.PI / 2;
+    else if (s < WRECK_S - 1.5 && performance.now() > o.puff) { o.puff = performance.now() + 140; flash(o.root.position.x + Math.random() - 0.5, o.root.position.z + Math.random() - 0.5, o.type.radius * 0.5, Math.random() < 0.3 ? '#ff9a3c' : '#3a3a3a', 900, o.root.position.y + 1.5 + Math.random() * 2); }
+    if (s > WRECK_S - 1) o.body.position.y = -(s - WRECK_S + 1) * o.type.radius * 2;
+  }
   for (const p of [...pings]) { // order confirmations fade out
     const a = (performance.now() - p.userData.t0) / 600;
     if (a >= 1) { world.remove(p); pings.delete(p); } else { p.scale.setScalar(1 + a); (p.material as THREE.MeshBasicMaterial).opacity = 1 - a; }
   }
   const w = innerWidth, h = innerHeight;
-  if (renderer.domElement.width !== Math.floor(w * devicePixelRatio)) { renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+  if (renderer.domElement.width !== Math.floor(w * devicePixelRatio)) {
+    bars.width = Math.floor(w * devicePixelRatio); bars.height = Math.floor(h * devicePixelRatio);
+    renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); }
   controls.update();
   if (init && cur) {
     const a = Math.min(1, (performance.now() - curAt) / 50);
@@ -308,7 +331,19 @@ function frame(): void {
       if (!o) continue;
       const p = prevPos.get(u[0]), x = p ? p[3] + (u[3] - p[3]) * a : u[3], y = p ? p[4] + (u[4] - p[4]) * a : u[4];
       o.root.position.set(x, o.type.cls === 'air' ? AIR_H : 0, y);
-      o.root.rotation.y = Math.atan2(Math.cos(u[6]), Math.sin(u[6])); // models face +z; sim facing is an angle in (x, y)
+      // models face +z; sim facing is an angle in (x, y). Eased: it arrives in 20 Hz steps and infantry jitter round corners
+      const want = Math.atan2(Math.cos(u[6]), Math.sin(u[6])), d = want - o.root.rotation.y;
+      o.root.rotation.y += o.seen ? Math.atan2(Math.sin(d), Math.cos(d)) * Math.min(1, dt * 12) : d;
+      if (o.type.turret) { // the gun turns apart from the hull (node 'turret', see scripts/splitturret.ts)
+        const gun = o.body.getObjectByName('turret'), to = Math.atan2(Math.cos(u[8]), Math.sin(u[8])) - o.root.rotation.y;
+        if (gun) { const g = to - gun.rotation.y; gun.rotation.y += o.seen ? Math.atan2(Math.sin(g), Math.cos(g)) * Math.min(1, dt * 12) : g; }
+      }
+      o.seen = true;
+      if (o.type.cls === 'infantry') { // run over: thrown up, lands flat, gets up
+        const k = (u[9] ?? 0) / RAM.downS;
+        o.body.position.y = k > 0.6 ? Math.sin(((1 - k) / 0.4) * Math.PI) * 1.2 : 0;
+        o.body.rotation.x = -Math.min(1, k * 4) * (Math.PI / 2);
+      }
       (o.ring.material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.65 * u[5];
       (o.ring.material as THREE.MeshBasicMaterial).color = selected.has(o.squad) ? WHITE : SIDE_COLOR[o.side];
       if (o.type.deployTime) { // lockdown: barrel flat when mobile, raised when deployed, halfway while switching
@@ -322,6 +357,45 @@ function frame(): void {
     }
   }
   renderer.render(scene, camera);
+  drawBars(dt);
+}
+
+// ---------- health bars: one per squad, floating over it (Halo Wars' HPBar: per squad, green, red below 38 %) ----------
+const bars = document.createElement('canvas');
+Object.assign(bars.style, { position: 'fixed', inset: '0', width: '100%', height: '100%', pointerEvents: 'none' });
+renderer.domElement.after(bars); // over the 3D view, under the panels
+const bctx = bars.getContext('2d')!;
+const barLag = new Map<number, number>(); // squad -> health still shown as "just lost" (white), draining to the real value
+const barAt = new THREE.Vector3();
+function drawBars(dt: number): void {
+  const px = devicePixelRatio;
+  bctx.setTransform(px, 0, 0, px, 0, 0);
+  bctx.clearRect(0, 0, innerWidth, innerHeight);
+  if (!cur || !init) return;
+  const at = new Map<number, { x: number; y: number; z: number; n: number }>(); // squad -> sum of its visible units
+  for (const o of units.values()) {
+    if (!o.root.visible) continue;
+    const s = at.get(o.squad) ?? { x: 0, y: 0, z: 0, n: 0 }, p = o.root.position;
+    s.x += p.x; s.y = p.y; s.z += p.z; s.n++;
+    at.set(o.squad, s);
+  }
+  for (const s of cur.squads) {
+    const a = at.get(s[0]), hp = s[10];
+    const lag = Math.max(hp, (barLag.get(s[0]) ?? hp) - dt * 0.25);
+    barLag.set(s[0], lag);
+    if (!a) continue;
+    const t = init.types[s[8]];
+    barAt.set(a.x / a.n, a.y + t.radius * 1.5 + 2, a.z / a.n);
+    const depth = barAt.distanceTo(camera.position);
+    const [x, y] = toScreen(barAt);
+    if (ndc.z > 1 || x < -60 || y < -20 || x > innerWidth + 60 || y > innerHeight + 20) continue;
+    const wide = Math.min(64, Math.max(22, 3600 / depth)), h = Math.max(3, wide / 9), l = Math.round(x - wide / 2), top = Math.round(y - h);
+    bctx.fillStyle = selected.has(s[0]) ? '#ffffff' : `#${SIDE_COLOR[s[1]].getHexString()}`; // frame = team (white = selected)
+    bctx.fillRect(l - 1.5, top - 1.5, wide + 3, h + 3);
+    bctx.fillStyle = '#14181d'; bctx.fillRect(l, top, wide, h);
+    bctx.fillStyle = '#ffffff'; bctx.fillRect(l, top, wide * lag, h);
+    bctx.fillStyle = hp < 0.38 ? '#d01010' : '#92e441'; bctx.fillRect(l, top, wide * hp, h);
+  }
 }
 
 // ================= playing a side =================
@@ -363,7 +437,7 @@ function onRole(side: number, players: [string, string], sb = false): void {
     ? 'SANDBOX: pick a side + unit below, left-click the ground to place (stays armed; right-click/Esc stops) · select and order either side · A attack-move · H hold · R retreat · D deploy · W/S/arrows pan · Q/E rotate · wheel zoom'
     : side >= 0
     ? 'Left: select (drag = box, Shift = add) · Right: move / attack enemy · A then left-click: attack-move · H hold · R retreat · D deploy/pack artillery · Esc clear · W/S/arrows pan · Q/E rotate · wheel zoom · middle-drag pan'
-    : 'Drag: pan · right-drag: rotate · wheel: zoom · Space: pause · ring under a unit = team (dimmer = hurt)';
+    : 'Drag: pan · right-drag: rotate · wheel: zoom · Space: pause · ring under a unit = team (dimmer = hurt) · bar = squad health';
   buildBuyBar();
   buildSpawnBar();
 }
@@ -413,6 +487,21 @@ function flash(x: number, y: number, size: number, color: string, ms: number, h:
   f.userData = { t0: performance.now(), ms, size };
   world.add(f);
   flashes.add(f);
+}
+/** A unit that died: no ring, charred, with an explosion for anything bigger than a man. frame() lets it fall and sink. */
+function wreck(o: UnitObj): void {
+  o.root.remove(o.ring);
+  const p = o.root.position;
+  if (o.type.cls !== 'infantry') {
+    o.body.traverse((c) => {
+      if (!(c instanceof THREE.Mesh)) return;
+      const burnt = (mat: THREE.Material) => { const k = mat.clone(); if ('color' in k) (k.color as THREE.Color).multiplyScalar(0.2); return k; };
+      c.material = Array.isArray(c.material) ? c.material.map(burnt) : burnt(c.material); // clones: templates share materials
+    });
+    flash(p.x, p.z, o.type.radius * 2.2, '#ff9a3c', 500, p.y + 1);
+    flash(p.x, p.z, o.type.radius * 1.2, '#fff1b0', 220, p.y + 1.5);
+  }
+  wrecks.add({ ...o, t0: performance.now(), puff: 0 });
 }
 const deployFx = new THREE.Group(), shipGeo = new THREE.BoxGeometry(5, 2, 9);
 scene.add(deployFx); // not world: that's rebuilt on every new map

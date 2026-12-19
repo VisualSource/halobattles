@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DIFFICULTY, MAPS, UNIT_BY_ID, createMatch, createWorld, runMatch, step, tickMatch, type World } from '../src/index.ts';
+import { DIFFICULTY, MAPS, Recorder, UNIT_BY_ID, cellIndex, createMatch, createWorld, runMatch, step, tickMatch, type World } from '../src/index.ts';
 
 /** Two cost-equal forces of one type each, ordered to attack-move at each other. No bots. */
 function duel(a: string, b: string, budget = 3000): World {
@@ -67,13 +67,44 @@ describe('match', () => {
   }
 
   // guards against side bias (formation line-up order, scout routes, in-place updates all caused it before)
-  it('30 mirror matches: no stalls, no side wins more than 2/3', () => {
+  // 60, not 30: at 30 a fair game fails the 2/3 limit about 1 time in 23
+  it('60 mirror matches: no stalls, no side wins more than 2/3', () => {
     const wins = [0, 0];
-    for (let seed = 1; seed <= 30; seed++) {
+    for (let seed = 1; seed <= 60; seed++) {
       const r = runMatch({ ...setup, seed });
       expect(r.stalled, `seed ${seed} stalled`).toBe(false);
       if (r.winner === 0 || r.winner === 1) wins[r.winner]++;
     }
-    expect(Math.max(...wins)).toBeLessThanOrEqual(20);
-  }, 60_000);
+    expect(Math.max(...wins)).toBeLessThanOrEqual(40);
+  }, 180_000);
+});
+
+describe('regrouping', () => {
+  it('a short group move keeps the line-up, whichever way it points', () => {
+    const lineup = (dx: number, dy: number) => {
+      const w = createWorld({ map: MAPS.open(), seed: 1, jitter: 0, armies: [[{ type: 'marine', squads: 4 }], [{ type: 'marine', squads: 1 }]] });
+      const own = w.squads.filter((s) => s.side === 0), c = { x: own.reduce((a, s) => a + s.cx, 0) / 4, y: own.reduce((a, s) => a + s.cy, 0) / 4 };
+      step(w, [{ side: 0, squads: own.map((s) => s.id), kind: 'move', x: c.x + dx, y: c.y + dy }]);
+      return own.map((s) => [Math.round(s.order.x - c.x - dx), Math.round(s.order.y - c.y - dy)]);
+    };
+    const fwd = lineup(8, 0);
+    for (const [dx, dy] of [[-8, 0], [0, 8], [0, -8], [6, 6]]) expect(lineup(dx, dy)).toEqual(fwd);
+  });
+
+  // the gather point was re-picked every think: about 77 A -> B -> A orders per Bastion match while "gathering"
+  it('a gathering army does not march back and forth', () => {
+    const m = createMatch({ seed: 7000, map: 'bastion', bots: [DIFFICULTY.normal, DIFFICULTY.normal] }), rec = new Recorder(m, 'bastion', ['normal', 'normal']);
+    while (m.world.tick < 90 * 20) { tickMatch(m); rec.tick(); }
+    expect(rec.finish().pingPong.filter((p) => p.label === 'gather').length).toBeLessThanOrEqual(5);
+  }, 30_000);
+});
+
+it('the last squads of a beaten side show through the fog, not before', () => {
+  const w = createWorld({ map: MAPS.large(), seed: 1, armies: [[{ type: 'marine', squads: 1 }], [{ type: 'marine', squads: 6 }]] });
+  const foes = w.squads.filter((s) => s.side === 1), seen = () => foes.filter((s) => s.alive && w.fog[0][cellIndex(w.map, s.units[0].x, s.units[0].y)] === 1).length;
+  const kill = (n: number) => { for (const s of foes.slice(0, n)) for (const u of s.units) { u.alive = false; u.hp = 0; } step(w); step(w); };
+  kill(4);
+  expect(seen()).toBe(0); // 2 of 6 left: still hidden
+  kill(5);
+  expect(seen()).toBe(1); // 1 of 6 left
 });
