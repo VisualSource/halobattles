@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAPS, TICK_HZ, UNIT_BY_ID, createWorld, hitChance, isBlocked, shotDamage, spawnSquad, step } from '../src/index.ts';
+import { COVER, MAPS, TICK_HZ, UNIT_BY_ID, VET, createWorld, hitChance, isBlocked, shotDamage, spawnSquad, step } from '../src/index.ts';
 
 const range = (a: string, b: string, gap: number) => {
   const w = createWorld({ map: MAPS.open(), seed: 3, armies: [[], []] });
@@ -137,31 +137,50 @@ describe('abilities', () => {
 
 describe('cover', () => {
   // open map: a spot at (94, 66)
-  const held = (id = 'marine') => {
+  const run = (w: ReturnType<typeof range>, s: number) => { for (let i = 0; i < TICK_HZ * s; i++) step(w); };
+  const held = (id = 'marine', kind: 'garrison' | 'move' = 'garrison') => {
     const w = createWorld({ map: MAPS.open(), seed: 3, armies: [[], []] });
     w.sandbox = true;
     spawnSquad(w, 0, id, 80, 66);
-    step(w, [{ side: 0, squads: [0], kind: 'move', x: 97, y: 69 }]);
-    for (let i = 0; i < TICK_HZ * 6; i++) step(w);
+    step(w, [{ side: 0, squads: [0], kind, x: 96, y: 67 }]);
+    run(w, 6);
     return w;
   };
 
-  it('infantry sent beside a spot takes it, reaches further, and gives it up when ordered off', () => {
-    const w = held(), s = w.squads[0], open = UNIT_BY_ID.get('marine')!.range;
+  it('infantry goes in only when ordered to, and stands round the edge', () => {
+    const w = held(), s = w.squads[0];
     expect(w.map.cover[s.cover]).toEqual({ x: 94, y: 66 });
-    expect(s.units[0].type.range).toBeGreaterThan(open);
-    step(w, [{ side: 0, squads: [0], kind: 'move', x: 60, y: 66 }]);
-    expect(s.cover).toBe(-1);
-    expect(s.units[0].type.range).toBe(open);
+    expect(s.units[0].type.range).toBeGreaterThan(UNIT_BY_ID.get('marine')!.range);
+    for (const u of s.units) {
+      expect(Math.abs(Math.hypot(u.x - 94, u.y - 66) - (COVER.r - 0.8))).toBeLessThan(0.7);
+      expect(Math.cos(u.facing - Math.atan2(u.y - 66, u.x - 94))).toBeGreaterThan(0.9); // facing out
+    }
+    expect(held('marine', 'move').squads[0].cover).toBe(-1);
     expect(held('warthog').squads[0].cover).toBe(-1);
+  });
+
+  it('ignores every order in cover until told to leave', () => {
+    const w = held(), s = w.squads[0];
+    spawnSquad(w, 1, 'hornet', 200, 20);
+    for (const kind of ['move', 'attackMove', 'retreat', 'attack', 'hold', 'ability', 'garrison'] as const) step(w, [{ side: 0, squads: [0], kind, x: 30, y: 66, target: 1 }]);
+    run(w, 2);
+    expect(s.cover).toBeGreaterThanOrEqual(0);
+    expect(Math.hypot(s.cx - 94, s.cy - 66)).toBeLessThan(1);
+    step(w, [{ side: 0, squads: [0], kind: 'leave' }]);
+    expect(s.cover).toBe(-1);
+    expect(s.units[0].type).toBe(UNIT_BY_ID.get('marine'));
+    step(w, [{ side: 0, squads: [0], kind: 'move', x: 60, y: 66 }]);
+    run(w, 7);
+    expect(s.cx).toBeLessThan(65);
   });
 
   it('one squad per spot, and nobody enters with an enemy on it', () => {
     const w = held();
-    spawnSquad(w, 0, 'marine', 94, 66);
-    spawnSquad(w, 1, 'marine', 102, 116); spawnSquad(w, 0, 'marine', 102, 116);
+    spawnSquad(w, 0, 'marine', 94, 60);
+    spawnSquad(w, 1, 'marine', 102, 116); spawnSquad(w, 0, 'marine', 102, 110);
     for (const s of w.squads) s.stance = 'holdFire';
-    for (let i = 0; i < TICK_HZ; i++) step(w);
+    step(w, [{ side: 0, squads: [1], kind: 'garrison', x: 94, y: 66 }, { side: 0, squads: [3], kind: 'garrison', x: 102, y: 116 }]);
+    run(w, 3);
     expect(w.squads.map((s) => s.cover >= 0)).toEqual([true, false, false, false]);
   });
 
@@ -183,5 +202,31 @@ describe('cover', () => {
       expect(m.cover.length).toBeGreaterThan(0);
       for (const c of m.cover) for (const [dx, dy] of [[0, 0], [5, 0], [-5, 0], [0, 5], [0, -5]]) expect(isBlocked(m, c.x + dx, c.y + dy), `${m.id} ${c.x},${c.y}`).toBe(false);
     }
+  });
+});
+
+describe('veterancy', () => {
+  const shoot = (a = 0, b = 0) => { // damage a marine squad does to a scorpion in 3 s, at these levels
+    const w = range('marine', 'scorpion', 12);
+    w.squads[0].level = a; w.squads[1].level = b;
+    for (let i = 0; i < TICK_HZ * 3; i++) step(w);
+    return w;
+  };
+
+  it('levels raise damage and lower what is taken', () => {
+    const plain = shoot().damageDealt[0];
+    expect(shoot(3).damageDealt[0]).toBeCloseTo(plain * VET.damage[3]);
+    expect(shoot(0, 3).damageDealt[0]).toBeCloseTo(plain / VET.armour[3]);
+  });
+
+  it('experience is the worth of health taken, shared by damage, overkill not counted', () => {
+    const w = range('marine', 'marine', 12);
+    spawnSquad(w, 0, 'marine', 100, 90);
+    for (let i = 0; i < TICK_HZ * 60 && w.squads[1].alive; i++) step(w);
+    expect(w.squads[1].alive).toBe(false);
+    expect(w.squads[0].xp).toBeGreaterThan(0);
+    expect(w.squads[0].xp + w.squads[2].xp).toBeCloseTo(500); // one marine squad's cost
+    w.squads[0].xp = VET.at[2] * 500; step(w);
+    expect(w.squads[0].level).toBe(2);
   });
 });

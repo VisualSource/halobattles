@@ -2,7 +2,7 @@ export type Side = 0 | 1;
 export type UnitClass = 'infantry' | 'vehicle' | 'air';
 export type Role = 'line' | 'scout' | 'artillery' | 'antiVehicle' | 'antiAir' | 'transport';
 export type Stance = 'aggressive' | 'defensive' | 'holdFire';
-export type OrderKind = 'move' | 'attackMove' | 'attack' | 'hold' | 'retreat' | 'ability'; // 'ability': walk into reach, then use it
+export type OrderKind = 'move' | 'attackMove' | 'attack' | 'hold' | 'retreat' | 'ability' | 'garrison'; // 'ability': walk into reach, then use it; 'garrison': walk to a cover spot and go in (target = spot)
 
 /** A unit's one ability, aimed at a spot: either a throw/salvo at the ground (shot) or a sprint to the spot (dash). */
 export interface Ability {
@@ -120,13 +120,15 @@ export interface Squad {
   abilityT: number; // seconds until the ability is ready
   dashT: number; // seconds of dash left
   cover: number; // index of the cover spot it holds, -1 none
+  xp: number; // worth of the damage it has done (cost of what it destroyed)
+  level: number; // veterancy 0-3, see VET
   alive: boolean;
 }
 
 export interface Command {
   side: Side;
   squads: number[];
-  kind: OrderKind | 'stance' | 'land' | 'drop' | 'deploy';
+  kind: OrderKind | 'leave' | 'stance' | 'land' | 'drop' | 'deploy';
   x?: number;
   y?: number;
   target?: number; // squad id for 'attack'
@@ -144,6 +146,7 @@ export interface Projectile {
   ty: number;
   side: Side;
   type: UnitType;
+  squad: number; // who fired it
   ability?: Ability; // thrown by an ability: its own damage, splash and speed
   d0: number; // distance at launch (viewers draw artillery arcs from it)
 }

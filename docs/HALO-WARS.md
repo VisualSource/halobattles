@@ -158,6 +158,6 @@ The agreed build order.
 | 4 | Leash and aggro per unit type | **Done 2026-12-19**, see "Leash and aggro" in [DESIGN.md](DESIGN.md) |
 | 5 | One ability button per unit | **Done 2026-12-19**, see "Abilities" in [DESIGN.md](DESIGN.md) |
 | 6 | Cover as a squad mode | **Done 2026-12-19**, see "Cover" in [DESIGN.md](DESIGN.md) |
-| 7 | Veterancy, at HW2's strength | Small |
+| 7 | Veterancy, at HW2's strength | **Done 2026-12-19**, see "Veterancy" in [DESIGN.md](DESIGN.md) |
 
 **Keep our softer counters for now.** Player feedback was that hard counters felt too aggressive (see "Softer counters" in [DESIGN.md](DESIGN.md)). Halo Wars can afford harder ones because its units are fast enough to leave a bad fight, and have cover and abilities to answer with. Revisit after steps 1-6.

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { COVER, DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, RAM, dropEntry, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SnapMsg, type UnitType } from '@rts/sim';
+import { COVER, DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, RAM, VET, dropEntry, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SnapMsg, type UnitType } from '@rts/sim';
 
 // Sim coordinates are (x, y) metres on the ground; three.js uses x right, y up, z = sim y.
 const SIDE_COLOR = [new THREE.Color('#4ea1ff'), new THREE.Color('#ff6a5c')];
@@ -103,15 +103,15 @@ function buildMap(m: InitMsg['map']): void {
   world.add(walls);
 
   // cover spots: a ring of sandbags with gaps, and a disc in the colour of whoever holds it
-  const bags = new THREE.InstancedMesh(new THREE.BoxGeometry(0.9, 1, 2.8), new THREE.MeshStandardMaterial({ color: '#b09a6a', roughness: 1 }), Math.max(m.cover.length * 8, 1));
+  const bags = new THREE.InstancedMesh(new THREE.BoxGeometry(0.9, 1, 2.2), new THREE.MeshStandardMaterial({ color: '#b09a6a', roughness: 1 }), Math.max(m.cover.length * 8, 1));
   bags.count = 0;
   for (const c of m.cover) for (let i = 0; i < 8; i++) {
-    const a = ((i + 0.5) * Math.PI) / 4, r = COVER.r + 1.5; // outside the men's places
+    const a = ((i + 0.5) * Math.PI) / 4, r = COVER.r + 0.8; // just outside the men
     bags.setMatrixAt(bags.count++, mtx.makeRotationY(-a).setPosition(c.x + Math.cos(a) * r, 0.5, c.y + Math.sin(a) * r));
   }
   world.add(bags);
   coverDiscs = m.cover.map((c) => {
-    const d = new THREE.Mesh(new THREE.CircleGeometry(COVER.r + 1, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
+    const d = new THREE.Mesh(new THREE.CircleGeometry(COVER.r + 0.4, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
     d.position.set(c.x, 0.06, c.y);
     world.add(d);
     return d;
@@ -255,6 +255,7 @@ function onSnap(m: SnapMsg): void {
     units.delete(id);
     if (died.has(id) && o.root.visible) wreck(o); else world.remove(o.root);
   }
+  for (const s of m.squads) if (s[13] > (prev?.squads.find((q) => q[0] === s[0])?.[13] ?? s[13])) ping(s[2], s[3], '#ffd23c'); // promoted
   // cover spots: white = nobody known to be in it
   coverDiscs.forEach((d, i) => {
     const s = m.squads.find((q) => q[12] === i), mat = d.material as THREE.MeshBasicMaterial;
@@ -417,6 +418,12 @@ function drawBars(dt: number): void {
     bctx.fillStyle = '#14181d'; bctx.fillRect(l, top, wide, h);
     bctx.fillStyle = '#ffffff'; bctx.fillRect(l, top, wide * lag, h);
     bctx.fillStyle = hp < 0.38 ? '#d01010' : '#92e441'; bctx.fillRect(l, top, wide * hp, h);
+    if (s[13]) { // veterancy: one chevron per level above the bar
+      bctx.strokeStyle = '#ffd23c'; bctx.lineWidth = 2;
+      bctx.beginPath();
+      for (let i = 0; i < s[13]; i++) { const cy = top - 5 - i * 5; bctx.moveTo(x - 6, cy); bctx.lineTo(x, cy - 4); bctx.lineTo(x + 6, cy); }
+      bctx.stroke();
+    }
     if (s[11] >= 0 && t.ability) { // ability: fills while it recharges, bright when ready
       bctx.fillStyle = '#14181d'; bctx.fillRect(l - 1.5, top + h + 2, wide + 3, 4);
       bctx.fillStyle = s[11] > 0 ? '#8a7a3a' : '#ffd23c'; bctx.fillRect(l, top + h + 3, wide * (1 - s[11] / t.ability.cooldown), 2);
@@ -462,8 +469,8 @@ function onRole(side: number, players: [string, string], sb = false): void {
   $('help').textContent = sb
     ? 'SANDBOX: pick a side + unit below, left-click the ground to place (stays armed; right-click/Esc stops) · select and order either side · A attack-move · G ability at the cursor · H hold · R retreat · D deploy · W/S/arrows pan · Q/E rotate · wheel zoom'
     : side >= 0
-    ? 'Left: select (drag = box, Shift = add) · Right: move / attack enemy / infantry into sandbags · A then left-click: attack-move · G ability at the cursor (yellow bar = ready) · H hold · R retreat · D deploy/pack artillery · Esc clear · W/S/arrows pan · Q/E rotate · wheel zoom · middle-drag pan'
-    : 'Drag: pan · right-drag: rotate · wheel: zoom · Space: pause · ring under a unit = team (dimmer = hurt) · bar = squad health';
+    ? 'Left: select (drag = box, Shift = add) · Right: move / attack enemy / infantry into sandbags, and out again · A then left-click: attack-move · G ability at the cursor (yellow bar = ready) · chevrons = veteran (stronger) · H hold · R retreat · D deploy/pack artillery · Esc clear · W/S/arrows pan · Q/E rotate · wheel zoom · middle-drag pan'
+    : 'Drag: pan · right-drag: rotate · wheel: zoom · Space: pause · ring under a unit = team (dimmer = hurt) · bar = squad health, chevrons = veteran';
   buildBuyBar();
   buildSpawnBar();
 }
@@ -587,17 +594,24 @@ const CLASS_HINT: Record<string, string> = { infantry: 'beats air, loses to vehi
 const tip = document.createElement('div');
 Object.assign(tip.style, { position: 'fixed', pointerEvents: 'none', background: '#1b2027ee', padding: '4px 8px', borderRadius: '4px', fontSize: '12px', display: 'none', whiteSpace: 'nowrap' });
 document.body.append(tip);
+const vetTip = (squad: number) => {
+  const n = cur?.squads.find((s) => s[0] === squad)?.[13] ?? 0;
+  return n ? `<br>Veteran ${n}: ${VET.damage[n]}x damage, ${VET.armour[n]}x armour` : '';
+};
+/** The cover spot at a point on the ground, -1 none (the sim allows the same margin). */
+const spotAt = (g: { x: number; y: number }) => init?.map.cover.findIndex((c) => Math.hypot(c.x - g.x, c.y - g.y) <= COVER.r + 2) ?? -1;
 const mouse = { x: 0, y: 0 }; // the ability key fires at the cursor
 addEventListener('pointermove', (e) => {
   mouse.x = e.clientX; mouse.y = e.clientY;
   const o = unitAt(e.clientX, e.clientY, () => true), at = o ? null : groundAt(e.clientX, e.clientY);
-  if (!o && at && init?.map.cover.some((c) => Math.hypot(c.x - at.x, c.y - at.y) < COVER.r + 2)) {
-    tip.innerHTML = '<b>Cover</b> · right-click to send infantry in (one squad)<br>further reach, more damage, half damage from direct fire; blasts still hit in full';
+  const spot = at ? spotAt(at) : -1;
+  if (spot >= 0) {
+    tip.innerHTML = `<b>Cover</b> · ${cur?.squads.some((s) => s[12] === spot && controllable(s[1])) ? 'select the squad and right-click here to bring it out' : 'right-click to send infantry in (one squad)'}<br>further reach, more damage, half damage from direct fire; blasts still hit in full`;
     Object.assign(tip.style, { display: 'block', left: `${e.clientX + 14}px`, top: `${e.clientY + 14}px` });
     return;
   }
   if (!o) { tip.style.display = 'none'; return; }
-  tip.innerHTML = `<b style="color:#${SIDE_COLOR[o.side].getHexString()}">${o.type.name}</b> · ${o.type.cls}, ${CLASS_HINT[o.type.cls]}` + (ROLE_HINT[o.type.role] ? `<br>${ROLE_HINT[o.type.role]}` : '') + (o.type.ability ? `<br>G: ${o.type.ability.name}, every ${o.type.ability.cooldown} s` : '');
+  tip.innerHTML = `<b style="color:#${SIDE_COLOR[o.side].getHexString()}">${o.type.name}</b> · ${o.type.cls}, ${CLASS_HINT[o.type.cls]}` + (ROLE_HINT[o.type.role] ? `<br>${ROLE_HINT[o.type.role]}` : '') + (o.type.ability ? `<br>G: ${o.type.ability.name}, every ${o.type.ability.cooldown} s` : '') + vetTip(o.squad);
   Object.assign(tip.style, { display: 'block', left: `${e.clientX + 14}px`, top: `${e.clientY + 14}px` });
 });
 
@@ -636,9 +650,15 @@ canvas.addEventListener('pointerdown', (e) => {
     if (placing) { placing = null; setMode(''); return; }
     // per side: right-clicking a unit of the other side attacks it, otherwise move there
     const g = groundAt(e.clientX, e.clientY);
-    for (const [sd, ids] of selectionBySide()) {
+    setMode('');
+    for (const [sd, all] of selectionBySide()) {
+      const spot = g ? spotAt(g) : -1, squad = (id: number) => cur!.squads.find((s) => s[0] === id)!;
+      const ids = all.filter((id) => squad(id)[12] < 0), inside = all.filter((id) => spot >= 0 && squad(id)[12] === spot);
+      if (inside.length) { command({ squads: inside, kind: 'leave' }, sd); ping(g!.x, g!.y, '#ffffff'); continue; } // out first, then it takes orders
+      if (!ids.length) { setMode('In cover: right-click its sandbags to bring the squad out first'); continue; }
       const enemy = unitAt(e.clientX, e.clientY, (o) => o.side !== sd);
       if (enemy) { command({ squads: ids, kind: 'attack', target: enemy.squad }, sd); ping(enemy.root.position.x, enemy.root.position.z, '#ff5a4a'); }
+      else if (g && spot >= 0 && ids.some((id) => init!.types[squad(id)[8]].cls === 'infantry')) { command({ squads: ids, kind: 'garrison', x: g.x, y: g.y }, sd); ping(g.x, g.y, '#b09a6a'); }
       else if (g) { command({ squads: ids, kind: 'move', x: g.x, y: g.y }, sd); ping(g.x, g.y, '#7ddc6b'); }
     }
   }

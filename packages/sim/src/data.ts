@@ -56,10 +56,15 @@ export const UNIT_TYPES: UnitType[] = [
 
 export const UNIT_BY_ID = new Map(UNIT_TYPES.map((t) => [t.id, t]));
 
-/** Cover: an infantry squad at rest on a spot sees, reaches and hits harder, and takes less from direct fire. Blasts
+/** Veterancy per level 0-3, at Halo Wars 2's strength. `at`: XP needed, in multiples of the squad's own cost. Halo Wars' steps
+ * (1/3/6: a marine squad is worth 5 and needs 5/15/30) at half price: our matches last 2 minutes, and at full price under 2 % passed level 1. XP goes by damage done, not by last shot: no kill stealing. */
+export const VET = { at: [0, 0.5, 1.5, 3], damage: [1, 1.15, 1.44, 1.94], armour: [1, 1.13, 1.36, 1.71] };
+
+/** Cover: an infantry squad in a spot stands round its edge (r - 0.8), sees, reaches and hits harder, and takes less from direct fire. Blasts
  * (artillery, abilities) go over the sandbags and do full damage. Halo Wars' bonuses are far bigger (range x2.4, damage
- * x2, small arms an eighth); ours stay soft like our counters. It never leaves by itself, so no aggro or leash. */
-export const COVER = { r: 5, snap: 8, range: 1.3, dps: 1.25, taken: 0.5 };
+ * x2, small arms an eighth); ours stay soft like our counters. It stays in until told to
+ * leave, so no aggro or leash. */
+export const COVER = { r: 4, range: 1.3, dps: 1.25, taken: 0.5 };
 export const COVERED = new Map(UNIT_TYPES.filter((t) => t.cls === 'infantry').map((t): [string, UnitType] =>
   [t.id, { ...t, range: t.range * COVER.range, sight: t.sight * COVER.range, dps: t.dps * COVER.dps, aggro: 0, leash: 0, covered: COVER.taken }]));
 

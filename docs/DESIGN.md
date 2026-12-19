@@ -565,7 +565,8 @@ Rocket Marines and Hornets have none; Halo Wars gives neither its Hornet nor any
 
 Every map has rings of sandbags, 4 or 5 per half, mirrored. One infantry squad fits in each. Nothing is blocked: anyone can walk or drive through.
 
-- **In and out:** send infantry to a spot (right-click it) and one squad takes it; in a group move, squads whose place in the line falls within 8 m of a spot also go in. A squad must come to rest to be in cover. Any order to move, attack or retreat takes it out. Nobody can enter with an enemy on the ground inside.
+- **In:** right-click the ring (`garrison` order). The nearest selected infantry squad goes in, the rest stay put, and the men spread round the edge facing out. Passing or stopping there does nothing. With an enemy on the ground inside, the squad stands there and fights for it first.
+- **Out:** right-click the ring again (`leave` order), then give orders as usual. In cover a squad ignores move, attack, hold and retreat, and abilities out of reach, so a stray order can't pull it out (player's request; the first version went in and out on any move order).
 - **Squad mode, as in Halo Wars:** in cover the squad is swapped onto another set of stats (`COVERED` in `data.ts`), so nothing else in the sim needs to know the numbers.
 
 | | In cover | Halo Wars |
@@ -577,10 +578,28 @@ Every map has rings of sandbags, 4 or 5 per half, mirrored. One infantry squad f
 | Being run over | no | no |
 
 - A squad in cover never chases; it shoots what it can reach.
-- **What beats it** (one squad in cover at 20 seeds, `marine` unless noted): it beats an equal squad 20/20 (10/20 in the open) and lasts about twice as long against everything. Two marine squads or one Scorpion still clear it, 20/20. Rocket Marines in cover beat a Scorpion that only shoots, and lose to one that uses its canister shell.
-- **Bots:** squads with something to shoot stay in cover while the rest of the army moves on; others take a free spot within 18 m if an enemy is in reach of it and not closer to it. `noCover` turns this off for A/B runs (squads can still land in a spot through their place in the line).
-- **In bot matches it is a small thing:** about 4 squads use cover per match on open, choke and lanes, 2 on large and 1 on bastion, for 2-8 % of infantry time (under 1 % on bastion). Bots that go for it on purpose beat bots that don't 249-230 over four maps, which is too close to call. Match length is unchanged (133 -> 136 s on open). 440 matches: no stalls, sides even. Making bots fight *from* cover is later bot work.
+- **What beats it** (20 fights each): marines in cover beat an equal squad 20/20 (10/20 in the open), but only 1/20 when the attackers open with grenades: the men stand within one blast. Two marine squads or one Scorpion clear it 20/20. Rocket Marines in cover beat a Scorpion that only shoots, and lose to one that uses its canister shell.
+- **Bots:** squads with something to shoot stay in cover while the rest of the army moves on, and leave when nothing is in reach or the army retreats; others take a free spot within 18 m if an enemy is in reach of it and not closer to it. `noCover` turns this off for A/B runs.
+- **In bot matches it is a small thing:** about 3 squads use cover per match on open, choke and lanes, 1 on large and bastion. Bots with and without it are level (152-168 over four maps, too close to call). 264 matches: no stalls, sides even (138-126). Making bots fight *from* cover is later bot work.
 - **Fairness bug found on the way (from "Running infantry over"):** whether a warthog was ramming was read while units were being moved one by one, so in the tick it slowed below ramming speed it shoved side 1's men but not side 0's. It is now decided once, before anyone moves.
+
+### Veterancy (2026-12-19)
+
+Squads get stronger as they do damage, at Halo Wars 2's strength. Yellow chevrons over the health bar show the level; the enemy's are visible too.
+
+| Level | Damage | Armour (damage taken) | XP needed, x the squad's own cost |
+|---|---|---|---|
+| 1 | x1.15 | x1.13 (88 %) | 0.5 |
+| 2 | x1.44 | x1.36 (74 %) | 1.5 |
+| 3 | x1.94 | x1.71 (58 %) | 3 |
+
+- **XP is the cost of the health a squad really takes off the enemy**, not the last shot as in Halo Wars, so nobody's kill is stolen. Overkill counts for nothing. Drop ships give none.
+- The bonus applies to everything: guns, abilities and running men over. A squad keeps its level as it loses men.
+- **XP prices are half of Halo Wars' 1 / 3 / 6.** At full price under 2 % of most unit types got past level 1, because our matches last about 2 minutes. At a third, open matches fell from 126 to 108 s.
+- **No runaway.** The side that has lost less when a quarter of both armies is gone wins 71 % on open (68 % without veterancy, 120 matches each) and 72 % on choke (73 %). Match length barely changes (126 -> 120 s on open).
+- Reached on open, levels 0 / 1 / 2 / 3: marines 63/35/2/0 %, Scorpions 6/73/21/0 %, Rocket Marines 10/51/31/8 %, Anti-Air 7/55/37/2 %. Marines rarely rise because they die first.
+- Bots don't know about levels: they neither save their veterans nor hunt the enemy's. Their strength estimate ignores them on both sides.
+- One of 240 choke matches stalled (seed 573): three units a side had walked past each other and were searching. Played on, it cleared after 8 s and ended at 279 s.
 
 ### What Halo Wars and Empire at War have that we don't
 
@@ -591,7 +610,6 @@ From the game files: EaW: Forces of Corruption `config.meg` XML, and the Halo Wa
 | Missing | What the games do |
 |---|---|
 | **Bursts** | EaW tanks fire 2-4 shots 0.2 s apart, then reload. Same dps, more rhythm |
-| **Veterancy** | HW: 3 levels, damage x1.15 / 1.25 / 1.35, damage taken x0.87 / 0.8 / 0.74 |
 | **Impact** | HW: explosions throw units (`ThrowUnits`) and shake the camera. EaW: damage effects at 66 % and 33 % health. Both: sound for everything; we have none |
 | **Harder counters** | EaW rockets: x5 vs tanks, x0.33 vs infantry (ours x2 / x0.35) |
 

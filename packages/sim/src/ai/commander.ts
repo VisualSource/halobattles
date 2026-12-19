@@ -98,7 +98,7 @@ export type Goal = 'advance' | 'gather' | 'hold' | 'attack' | 'retreat';
 
 interface Memory { type: UnitType; x: number; y: number; count: number; hp: number; tick: number }
 interface Force { type: UnitType; count: number; hp: number; w: number }
-interface Desired { key: string; squads: number[]; kind: OrderKind | 'land' | 'drop' | 'deploy' | 'ability'; cargo?: string[]; x: number; y: number; target?: number; typeId?: string; zone?: number; deploy?: boolean; label: string }
+interface Desired { key: string; squads: number[]; kind: OrderKind | 'land' | 'drop' | 'deploy' | 'leave'; cargo?: string[]; x: number; y: number; target?: number; typeId?: string; zone?: number; deploy?: boolean; label: string }
 
 export interface Intent { goal: Goal; ratio: number; commit: number; target: Vec | null; squads: Record<number, string>; enemyEst?: number }
 
@@ -609,11 +609,12 @@ export class Commander {
       for (const s of lockers) if (s.deploy === 'mobile') want.push({ key: `deploy${s.id}`, squads: [s.id], kind: 'deploy', x: s.cx, y: s.cy, deploy: true, label: 'deploy' });
       for (const id of anchored) labels[id] = 'fire';
     }
-    if (goal !== 'retreat' && !this.cfg.noCover) {
+    {
       const busy = new Set([...flankers, ...defenders].map((s) => s.id)), ids = new Set(army.filter((s) => s.cls === 'infantry' && !busy.has(s.id) && !teams.has(s.id)).map((s) => s.id));
-      const { stay, go } = this.cover(v, v.own.filter((s) => ids.has(s.id)));
+      const { stay, go } = this.cover(v, goal === 'retreat' || this.cfg.noCover ? [] : v.own.filter((s) => ids.has(s.id)));
       for (const d of want) d.squads = d.squads.filter((id) => !stay.has(id) && !go.some((g) => g.squads[0] === id));
-      want = [...go, ...want.filter((d) => d.squads.length || d.kind === 'land' || d.kind === 'drop')];
+      const out: Desired[] = v.own.filter((s) => s.cover >= 0 && !stay.has(s.id)).map((s) => ({ key: `leave${s.id}`, squads: [s.id], kind: 'leave', x: s.cx, y: s.cy, label: 'leave' })); // before their next order, which cover would ignore
+      want = [...out, ...go, ...want.filter((d) => d.squads.length || d.kind === 'land' || d.kind === 'drop')];
       for (const id of stay) labels[id] = 'cover';
     }
     for (const d of want) for (const id of d.squads) labels[id] = d.label;
@@ -639,7 +640,7 @@ export class Commander {
       });
       if (best < 0) continue;
       taken.add(best);
-      go.push({ key: `tocover${s.id}`, squads: [s.id], kind: 'move', ...v.map.cover[best], label: 'to cover' });
+      go.push({ key: `tocover${s.id}`, squads: [s.id], kind: 'garrison', ...v.map.cover[best], label: 'to cover' });
     }
     return { stay, go };
   }
@@ -715,7 +716,7 @@ export class Commander {
     for (const d of want) {
       const key = `${d.key}|${d.kind}|${d.squads.join(',')}|${d.target ?? ''}`;
       const prev = this.issued.get(key);
-      if (prev && dist(prev.x, prev.y, d.x, d.y) < 6 && v.tick - prev.tick < 10 * TICK_HZ) continue;
+      if (prev && d.kind !== 'leave' && dist(prev.x, prev.y, d.x, d.y) < 6 && v.tick - prev.tick < 10 * TICK_HZ) continue;
       if (this.tokens < 1) break;
       this.tokens -= 1;
       this.issued.set(key, { x: d.x, y: d.y, tick: v.tick });
