@@ -67,3 +67,36 @@ describe('running infantry over', () => {
 
   it('a parked one hurts nobody', () => { expect(pass('hold').hurt.size).toBe(0); });
 });
+
+describe('leash', () => {
+  // an enemy warthog lures an idle squad away; how far does the squad follow, and where does it end up?
+  const bait = (id: string) => {
+    const w = range(id, 'warthog', 18), u = w.squads[0], post = u.cx;
+    w.units[w.units.length - 1].hp = 1e9;
+    for (const x of [125, 165]) spawnSquad(w, 0, 'hornet', x, 130); // spotters: the bait must stay visible
+    for (const s of w.squads.slice(2)) s.stance = 'holdFire';
+    let far = 0;
+    for (let i = 0; i < TICK_HZ * 40; i++) {
+      const e = w.squads[1]; // stays just out of reach, then leaves for good
+      const run = i < TICK_HZ * 25 ? Math.min(u.cx + u.type.range + 9, 230) : 235;
+      step(w, i % 5 ? [] : [{ side: 1, squads: [e.id], kind: 'move', x: run, y: 100 }]);
+      far = Math.max(far, u.cx - post);
+    }
+    return { far, back: Math.abs(u.cx - post), leash: u.type.leash };
+  };
+
+  it('infantry chase further than tanks; nobody passes the leash, and all walk back to their post', () => {
+    const marine = bait('marine'), tank = bait('scorpion');
+    for (const r of [marine, tank]) { expect(r.far).toBeGreaterThan(2); expect(r.far).toBeLessThan(r.leash + 2); expect(r.back).toBeLessThan(3); }
+    expect(marine.far).toBeGreaterThan(tank.far + 10);
+  });
+
+  it('a squad that killed its attack target stays there instead of walking home', () => {
+    const w = range('marine', 'rocket', 60);
+    for (const u of w.units) if (u.side === 1) u.hp = 1;
+    step(w, [{ side: 0, squads: [0], kind: 'attack', target: 1 }]);
+    for (let i = 0; i < TICK_HZ * 30; i++) step(w);
+    expect(w.squads[1].alive).toBe(false);
+    expect(w.squads[0].cx).toBeGreaterThan(120);
+  });
+});

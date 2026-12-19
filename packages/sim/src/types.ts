@@ -18,6 +18,8 @@ export interface UnitType {
   sight: number;
   range: number;
   minRange: number;
+  aggro: number; // m beyond its range a squad goes after an enemy by itself
+  leash: number; // m from its post (anchor) an idle squad chases; then it walks back
   dps: number; // all weapons together, standing still at full range (closer hits more often, moving less)
   accuracy: number; // share of shots that hit standing still at full range; 1 = never rolls
   turret: number; // deg/s the gun turns on its own; 0 = the hull (or the man) aims

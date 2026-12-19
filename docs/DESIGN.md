@@ -522,6 +522,25 @@ Warthogs and Scorpions (`ram` 160 damage, two thirds of a marine) hurt enemy inf
 - It takes a **move** order through the enemy: on attack-move a vehicle stops at gun range. Bots give no such orders, so bot matches barely changed. Teaching them is bot work, left for later.
 - Equal-cost tests, 8 seeds: warthogs driven back and forth through marines keep 77 % health, against 53 % standing and shooting. Scorpions do better shooting (92 % against 66 %). Rocket marines still beat both.
 
+### Leash and aggro (2026-12-19)
+
+Two numbers per unit type replace the 12 m every squad used. `aggro` is how far beyond its gun range a squad goes after an enemy by itself. `leash` is how far from its post an idle squad chases before walking back. They keep Halo Wars' order, scaled to our ranges: infantry chase, tanks hold the line.
+
+| | Aggro | Leash |
+|---|---|---|
+| Marine | 12 | 40 |
+| Rocket Marine | 8 | 25 |
+| Warthog | 6 | 25 |
+| Hornet | 8 | 30 |
+| Scorpion | 4 | 12 |
+| Anti-Air | 4 | 18 |
+| Artillery | 4 | 0 |
+
+- The post is where the squad was last sent, or where it stood when its attack target died (it used to walk back to its old post).
+- An idle squad ignores enemies it couldn't shoot from within its leash, so there is no 2.5 s recall timer as in Halo Wars. It still shoots at anything in range on the way back.
+- The leash is for idle squads only. Attack-move uses aggro alone, so tanks stay on course where marines break off to chase. A direct attack order has no limit.
+- A squad also gives up when nobody on its side can see the runner any more.
+
 ### What Halo Wars and Empire at War have that we don't
 
 **Halo Wars is the lead reference for how units fight**: its numbers and a suggested build order are in [HALO-WARS.md](HALO-WARS.md). How EaW's engine uses its data (unit conversions, firing, the AI loop): [EAW-ENGINE.md](EAW-ENGINE.md).
@@ -536,8 +555,6 @@ From the game files: EaW: Forces of Corruption `config.meg` XML, and the Halo Wa
 | **Veterancy** | HW: 3 levels, damage x1.15 / 1.25 / 1.35, damage taken x0.87 / 0.8 / 0.74 |
 | **Impact** | HW: explosions throw units (`ThrowUnits`) and shake the camera. EaW: damage effects at 66 % and 33 % health. Both: sound for everything; we have none |
 | **Harder counters** | EaW rockets: x5 vs tanks, x0.33 vs infantry (ours x2 / x0.35) |
-
-Squad leash and aggro (HW: marines chase to 55, scorpions 20) are the other movement rule we only approximate with `ENGAGE_PAD`.
 
 ## Match end
 

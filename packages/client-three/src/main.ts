@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { DEPLOY_STATES, DROP_CAP, LAND_S, RAM, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type SnapMsg, type UnitType } from '@rts/sim';
+import { DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, RAM, dropEntry, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SnapMsg, type UnitType } from '@rts/sim';
 
 // Sim coordinates are (x, y) metres on the ground; three.js uses x right, y up, z = sim y.
 const SIDE_COLOR = [new THREE.Color('#4ea1ff'), new THREE.Color('#ff6a5c')];
@@ -58,14 +58,14 @@ function makeBody(t: UnitType): THREE.Object3D {
     }
     return wrap;
   }
-  // placeholders for units without a model (artillery, anti-air)
+  // placeholder until the model has loaded
   const mat = new THREE.MeshStandardMaterial({ color: '#8a8f78', roughness: 0.8 });
   const g = new THREE.Group();
   const hull = new THREE.Mesh(new THREE.BoxGeometry(size * 0.6, size * 0.3, size), mat);
   hull.position.y = size * 0.15;
   g.add(hull);
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(size * 0.06, size * 0.06, size * (t.role === 'artillery' ? 0.9 : 0.5)), mat);
-  barrel.rotation.x = Math.PI / 2.2;
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(size * 0.06, size * 0.06, size * (t.role === 'artillery' ? 0.9 : 0.5)).rotateX(Math.PI / 2), mat); // along +z, like the models
+  barrel.rotation.x = -0.15;
   barrel.name = 'barrel'; // artillery raises it when deployed (see frame)
   barrel.position.set(0, size * 0.45, size * 0.25);
   const turret = new THREE.Group();
@@ -284,7 +284,7 @@ function onSnap(m: SnapMsg): void {
     deployFx.add(ring);
     if (ship) { const h = Math.abs(left - LAND_S / 2) / (LAND_S / 2); shipMesh(x, y, side, 1.5 + h * AIR_H); } // down, unload, up
   }
-  for (const [, x, y, side] of m.ships) shipMesh(x, y, side, AIR_H + 4);
+  for (const [, x, y, side, back] of m.ships) shipMesh(x, y, side, AIR_H + 4, back);
   const mtx = new THREE.Matrix4();
   projMesh.count = Math.min(m.proj.length, 512);
   for (let i = 0; i < projMesh.count; i++) projMesh.setMatrixAt(i, mtx.makeTranslation(m.proj[i][0], m.proj[i][3] ?? 3, m.proj[i][1])); // artillery shells arc
@@ -347,8 +347,9 @@ function frame(): void {
       (o.ring.material as THREE.MeshBasicMaterial).opacity = 0.35 + 0.65 * u[5];
       (o.ring.material as THREE.MeshBasicMaterial).color = selected.has(o.squad) ? WHITE : SIDE_COLOR[o.side];
       if (o.type.deployTime) { // lockdown: barrel flat when mobile, raised when deployed, halfway while switching
-        const b = o.body.getObjectByName('barrel'), dep = deployOf.get(u[7]);
-        if (b) b.rotation.x = dep === 'deployed' ? Math.PI / 4 : dep === 'mobile' ? Math.PI / 2.2 : Math.PI / 3;
+        const b = o.body.getObjectByName('barrel'), legs = o.body.getObjectByName('legs'), dep = deployOf.get(u[7]);
+        if (legs) legs.visible = dep !== 'mobile'; // the Kodiak's supports
+        if (b) b.rotation.x = dep === 'deployed' ? -Math.PI / 4 : dep === 'mobile' ? 0 : -Math.PI / 8;
       }
       // a side's view hides enemies it can't see
       o.root.visible = !fog || u[2] === fogSide || fog[Math.min(m.rows - 1, Math.floor(y / m.cell)) * m.cols + Math.min(m.cols - 1, Math.floor(x / m.cell))] === 1;
@@ -503,12 +504,18 @@ function wreck(o: UnitObj): void {
   }
   wrecks.add({ ...o, t0: performance.now(), puff: 0 });
 }
-const deployFx = new THREE.Group(), shipGeo = new THREE.BoxGeometry(5, 2, 9);
+const deployFx = new THREE.Group();
+loadModel(DROP_SHIP.model);
 scene.add(deployFx); // not world: that's rebuilt on every new map
-function shipMesh(x: number, y: number, side: number, h: number): void {
-  const s = new THREE.Mesh(shipGeo, new THREE.MeshLambertMaterial({ color: SIDE_COLOR[side] }));
+/** A drop ship at height h, flying straight from its side's edge (or back to it), with a team ring on the ground below. */
+function shipMesh(x: number, y: number, side: number, h: number, back = 0): void {
+  const s = makeBody({ ...DROP_SHIP, radius: 5 }), e = dropEntry(init!.map, side as Side); // big enough to hold a Scorpion
   s.position.set(x, h, y);
-  deployFx.add(s);
+  s.rotation.y = Math.atan2(x - e.x, y - e.y) + (back ? Math.PI : 0); // models face +z
+  const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: SIDE_COLOR[side], transparent: true }));
+  ring.scale.setScalar(5);
+  ring.position.set(x, 0.15, y);
+  deployFx.add(s, ring);
 }
 function ping(x: number, y: number, color: string): void {
   const p = new THREE.Mesh(new THREE.RingGeometry(2, 3, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, transparent: true }));

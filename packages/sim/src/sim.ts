@@ -1,5 +1,5 @@
 import { canHit, hitChance, mult, shotDamage } from './combat.ts';
-import { AIM_TOL, DROP_CAP, DROP_SHIP, DT, ENGAGE_PAD, LAND_S, RAM, REINFORCE_CLEAR_R, ZONE_SIGHT, LAST_STAND, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, popCap, type Arrival } from './data.ts';
+import { AIM_TOL, DROP_CAP, DROP_SHIP, DT, LAND_S, RAM, REINFORCE_CLEAR_R, ZONE_SIGHT, LAST_STAND, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, ZONE_CAPTURE_S, popCap, type Arrival } from './data.ts';
 import { FlowCache, clearLine, distanceField, groundDist, stepToward } from './flow.ts';
 import { cellIndex, dropEntry, isBlocked, nearestOpen } from './map.ts';
 import { rng } from './rng.ts';
@@ -394,21 +394,27 @@ function updateSquads(w: World): void {
     }
     if (o.kind === 'attack') {
       const t = w.squads[o.target];
-      if (!t.alive) s.order = { kind: 'none', x: s.cx, y: s.cy, target: -1 };
+      if (!t.alive) { s.order = { kind: 'none', x: s.cx, y: s.cy, target: -1 }; s.anchorX = s.cx; s.anchorY = s.cy; } // its new post
       else if (visible(w, s.side, t.cx, t.cy)) { o.x = t.cx; o.y = t.cy; }
     }
 
+    const chased = w.units[s.engage];
     s.engage = -1;
     const k = s.order.kind;
     // squads that must deploy to fire don't chase anything while mobile (they'd walk into the enemy unable to shoot)
     const armed = !s.type.deployTime || s.deploy === 'deployed';
     if (armed && s.stance !== 'holdFire' && (k === 'attackMove' || k === 'attack' || (k === 'none' && s.stance === 'aggressive'))) {
       let best = Infinity;
-      w.hash.query(s.cx, s.cy, s.type.range + ENGAGE_PAD, (e, d2) => {
-        if (e.side === s.side || !canHit(s.type, e.type) || !visible(w, s.side, e.x, e.y)) return;
+      // an idle squad fights only what it can reach without leaving its leash. Orders have none: the player sent them
+      const ok = (e: Unit) => e.side !== s.side && canHit(s.type, e.type) && visible(w, s.side, e.x, e.y)
+        && (k !== 'none' || Math.hypot(e.x - s.anchorX, e.y - s.anchorY) <= s.type.leash + s.type.range);
+      w.hash.query(s.cx, s.cy, s.type.range + s.type.aggro, (e, d2) => {
+        if (!ok(e)) return;
         if (k === 'attack' && e.squad !== s.order.target) return;
         if (d2 < best) { best = d2; s.engage = e.id; }
       });
+      // aggro is for noticing; once in a fight it keeps after a runner up to its leash
+      if (s.engage < 0 && k === 'none' && chased?.alive && ok(chased)) s.engage = chased.id;
     }
     s.state = k === 'retreat' ? 'retreating' : s.engage >= 0 ? 'engaging' : k === 'none' || k === 'hold' ? 'idle' : 'moving';
 

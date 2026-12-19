@@ -155,7 +155,7 @@ The agreed build order.
 | 1 | Faster units, in HW2's ratios | **Done 2026-12-18** |
 | 2 | Turrets, two weapons on the Scorpion, misses that worsen on the move | **Done 2026-12-18**, see "Shooting" in [DESIGN.md](DESIGN.md) |
 | 3 | Running infantry over | **Done 2026-12-18**, see "Running infantry over" in [DESIGN.md](DESIGN.md) |
-| 4 | Leash and aggro per unit type | Small; replaces `ENGAGE_PAD` |
+| 4 | Leash and aggro per unit type | **Done 2026-12-19**, see "Leash and aggro" in [DESIGN.md](DESIGN.md) |
 | 5 | One ability button per unit | Medium; bots must use it too |
 | 6 | Cover as a squad mode | Medium; needs map props |
 | 7 | Veterancy, at HW2's strength | Small |

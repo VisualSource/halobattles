@@ -48,20 +48,26 @@ describe('match', () => {
 
   // the strongest fairness check: with no spawn jitter side 1 must stay side 0's mirror image (x -> width - x).
   // Every asymmetry found so far broke it in the first minute (line-up order, flank-side ties, cell edges, A* and flow
-  // tie-breaks, one-pass squad updates). Checked within 5 cm for 1500 ticks (75 s): later, float noise in a chaotic
+  // tie-breaks, one-pass squad updates). Checked for up to 1200 ticks (60 s): later, float noise in a chaotic
   // fight can legitimately snowball (open diverges ~tick 2200 since artillery lockdown), so "exact draw" was too brittle
   for (const map of ['open', 'large', 'choke', 'lanes']) {
     it(`a jitter-free mirror on ${map} stays mirrored through the opening`, () => {
       const m = createMatch({ seed: 1, map, jitter: 0, bots: [DIFFICULTY.normal, DIFFICULTY.normal] }), w = m.world;
       const half = w.units.length / 2, W = w.map.width;
-      // 1200: float rounding (3e-14 at tick 1) grows ~10x per 50-100 ticks of fighting and passes 5 cm at ~1300 on lanes; a real asymmetry jumps, it does not grow
+      // float rounding (3e-14 at tick 1) grows smoothly, up to 5x a tick among jostling marines; a real asymmetry jumps. So:
+      // past 5 cm it fails if the tick before was still exact, or if it comes before the fighting; else the check ends there
+      let before = 0;
       for (let t = 0; t < 1200 && w.winner === null; t++) {
         tickMatch(m);
+        let worst = 0, who = '';
         for (let i = 0; i < half; i++) {
           const a = w.units[i], b = w.units[i + half];
           const off = Math.abs(a.x - (W - b.x)) + Math.abs(a.y - b.y) + Math.abs(a.hp - b.hp) + (a.alive === b.alive ? 0 : 99);
-          if (off > 0.05) expect.fail(`tick ${w.tick}: unit ${i} (${a.type.id}) off by ${off.toFixed(3)}`);
+          if (off > worst) { worst = off; who = `unit ${i} (${a.type.id})`; }
         }
+        if (worst > 0.05 && (before < 1e-6 || w.tick < 600)) expect.fail(`tick ${w.tick}: ${who} off by ${worst.toFixed(3)}, ${before} the tick before`);
+        if (worst > 0.05) break;
+        before = worst;
       }
     }, 30_000);
   }

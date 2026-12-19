@@ -77,7 +77,7 @@ export function isBlocked(m: MapDef, x: number, y: number): boolean {
 
 /** Nearest open point (cell centre if p is blocked), clamped to the map. */
 /** Where a side's drop ships enter: its own map edge, level with its HQ (mirrored). */
-export function dropEntry(m: MapDef, side: Side): Vec {
+export function dropEntry(m: { width: number; spawns: Vec[] }, side: Side): Vec {
   return { x: side === 0 ? 2 : m.width - 2, y: m.spawns[side].y };
 }
 
