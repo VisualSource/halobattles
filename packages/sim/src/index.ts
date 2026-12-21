@@ -2,6 +2,8 @@ export * from './types.ts';
 export * from './data.ts';
 export * from './combat.ts';
 export * from './map.ts';
+export * from './gen.ts';
+export { sightLine } from './flow.ts';
 export * from './sim.ts';
 export * from './view.ts';
 export * from './match.ts';

@@ -1,0 +1,20 @@
+{
+  "name": "Lanes",
+  "mirror": true,
+  "width": 400,
+  "height": 200,
+  "spawns": [{"x": 32, "y": 100}],
+  "terrain": [
+    {"type": "rock", "name": "north wall", "rect": [72, 60, 184, 72]},
+    {"type": "rock", "name": "south wall", "rect": [72, 128, 184, 140]},
+    {"type": "rock", "rect": [120, 24, 128, 36]},
+    {"type": "rock", "rect": [120, 164, 128, 176]}
+  ],
+  "zones": [],
+  "cover": [
+    {"x": 178, "y": 30},
+    {"x": 178, "y": 170},
+    {"x": 174, "y": 84},
+    {"x": 174, "y": 116}
+  ]
+}

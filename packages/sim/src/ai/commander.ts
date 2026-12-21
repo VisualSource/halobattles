@@ -1,5 +1,5 @@
 import { canHit, mult } from '../combat.ts';
-import { COVERED, DROP_CAP, REINFORCE_CLEAR_R, TICK_HZ, UNIT_BY_ID, UNIT_TYPES } from '../data.ts';
+import { COVERED, DROP_CAP, PAD, REINFORCE_CLEAR_R, TICK_HZ, TURRETS, UNIT_BY_ID, UNIT_TYPES } from '../data.ts';
 import { cellIndex, dropEntry, isBlocked, nearestOpen } from '../map.ts';
 import { safePath, threatGrid, type Threat } from './threat.ts';
 import { distanceField, stepToward } from '../flow.ts';
@@ -98,7 +98,7 @@ export type Goal = 'advance' | 'gather' | 'hold' | 'attack' | 'retreat';
 
 interface Memory { type: UnitType; x: number; y: number; count: number; hp: number; tick: number }
 interface Force { type: UnitType; count: number; hp: number; w: number }
-interface Desired { key: string; squads: number[]; kind: OrderKind | 'land' | 'drop' | 'deploy' | 'leave'; cargo?: string[]; x: number; y: number; target?: number; typeId?: string; zone?: number; deploy?: boolean; label: string }
+interface Desired { key: string; squads: number[]; kind: OrderKind | 'land' | 'drop' | 'deploy' | 'leave' | 'build'; cargo?: string[]; x: number; y: number; target?: number; typeId?: string; zone?: number; deploy?: boolean; label: string }
 
 export interface Intent { goal: Goal; ratio: number; commit: number; target: Vec | null; squads: Record<number, string>; enemyEst?: number }
 
@@ -124,6 +124,7 @@ export class Commander {
   defend: number[] = []; // squad ids sent to a raided zone
   captureTeams = new Map<number, number>(); // infantry squad id -> zone index it's sent to take
   zoneProgress: number[] = []; // last think's zone progress, to see a zone being swung away
+  buildingHp = new Map<number, number>(); // last think's health of our buildings, to see one under fire
   flankWhy = ''; // why the flank went in: staged | timeout | flank pressed
   searchIdx = 0;
   lastBuy = -Infinity;
@@ -154,7 +155,9 @@ export class Commander {
     this.tokens = Math.min(TOKEN_CAP, this.tokens + (this.cfg.apm / 60) * dt);
     this.remember(v);
 
-    const m = v.map, home = m.spawns[v.side], enemyHome = m.spawns[1 - v.side];
+    const m = v.map, home = m.spawns[v.side];
+    // a side with a headquarters is beaten there (it can't fall without the match ending, so the map's position is enough)
+    const eHQ = m.buildings.find((b) => b.type === 'hq' && b.side !== v.side), enemyHome = eHQ ?? m.spawns[1 - v.side];
 
     // how strong: their whole starting army (field + reserve, public before battle) - every kill in our kill feed, together. (Subtracting
     // kills from the starting roster alone, clamped at 0, lost every kill of a reinforcement, so estimates only grew
@@ -165,7 +168,7 @@ export class Commander {
     for (const mm of this.memory.values()) if (v.tick - mm.tick < MIX_TTL) seen[mm.type.id] = (seen[mm.type.id] ?? 0) + mm.count;
     for (const [id, n] of Object.entries(seen)) count[id] = Math.max(count[id] ?? 0, n + (v.enemyKills[id] ?? 0));
     let deficit = 0, left = 0; // kills of types we didn't expect come off everything else, by value
-    for (const [id, k] of Object.entries(v.enemyKills)) count[id] = (count[id] ?? 0) - k;
+    for (const [id, k] of Object.entries(v.enemyKills)) if (UNIT_BY_ID.get(id)!.role !== 'building') count[id] = (count[id] ?? 0) - k; // a turret down isn't army lost
     for (const [id, n] of Object.entries(count)) if (n < 0) deficit -= n * UNIT_BY_ID.get(id)!.cost; else left += n * UNIT_BY_ID.get(id)!.cost;
     const theirs: Force[] = [];
     for (const [id, n] of Object.entries(count)) {
@@ -349,14 +352,15 @@ export class Commander {
     // empty ground that never gets forgotten, and the army camped there (Bastion seed 1 stalled)
     let nearestSeen: Vec | null = null;
     for (const mm of this.memory.values()) if (isArmy(mm.type.id) && (!nearestSeen || dist(ac.x, ac.y, mm.x, mm.y) < dist(ac.x, ac.y, nearestSeen.x, nearestSeen.y))) nearestSeen = mm;
-    if (goal === 'attack') target = nearPos ?? (nearestSeen ? { x: nearestSeen.x, y: nearestSeen.y } : null) ?? enemyZone ?? enemyHome;
+    // their headquarters before their zones: it falling ends the match, the zones only count at the time limit (capture teams take those)
+    if (goal === 'attack') target = nearPos ?? (nearestSeen ? { x: nearestSeen.x, y: nearestSeen.y } : null) ?? eHQ ?? enemyZone ?? enemyHome;
     else if (goal === 'hold') target = standoff();
     else if (goal === 'gather') target = this.gatherPt!;
     else if (goal === 'advance') target = toward(ac, nextZone ?? enemyHome, ADVANCE_STEP); // expand zone by zone
     else { target = toward(ac, home, 40); kind = 'move'; }
     // nobody where we expected them (usually their spawn) and no sightings: sweep the map instead of idling there
     // enemy-held zones are public and taking them is how a side is finished: go there, don't sweep (Bastion seed 2)
-    if (ePos || contact || enemyZone || (goal !== 'attack' && goal !== 'advance')) this.searching = false;
+    if (ePos || contact || enemyZone || eHQ || (goal !== 'attack' && goal !== 'advance')) this.searching = false;
     else if (!this.searching && army.some((s) => dist(s.cx, s.cy, target.x, target.y) < 20)) { // any squad: artillery covering from far back holds the centre short
       this.searching = true; // latched, or it flip-flops at the 20 m edge
       this.searchPts = searchPoints(m.width, m.height, target);
@@ -416,13 +420,18 @@ export class Commander {
     // zone defence: a zone of ours being raided (enemies in it, or its public capture progress swinging their way, the
     // EaW "base under attack" alert) gets a counter-picked detachment, nearest squads first, like the guard
     let defenders: SquadView[] = [];
-    if (!this.cfg.noDefend && v.zones.length) {
-      const raids = v.zones.map((z, i) => {
-        const raiders = v.enemies.filter((e) => isArmy(e.typeId) && dist(e.x, e.y, z.x, z.y) < z.r + RAID_PAD);
+    const ownB = v.buildings.filter((b) => b.side === v.side);
+    if (!this.cfg.noDefend && (v.zones.length || ownB.length)) {
+      const raidersAt = (x: number, y: number, r: number) => v.enemies.filter((e) => isArmy(e.typeId) && dist(e.x, e.y, x, y) < r + RAID_PAD);
+      const raids = [...v.zones.map((z, i) => {
+        const raiders = raidersAt(z.x, z.y, z.r);
         const swinging = (this.zoneProgress[i] ?? z.progress) - z.progress; // > 0: moving away from side 0
         const losing = z.owner === v.side && (v.side === 0 ? swinging > 1e-6 : swinging < -1e-6);
         return { z, raiders, hit: z.owner === v.side && (raiders.length > 0 || losing) };
-      }).filter((r) => r.hit).sort((a, b) => b.raiders.length - a.raiders.length);
+      }), ...ownB.map((b) => { // a building under fire counts as raided too, even by artillery out of sight
+        const raiders = raidersAt(b.x, b.y, UNIT_BY_ID.get(b.typeId)!.radius + RAID_PAD);
+        return { z: b, raiders, hit: raiders.length > 0 || b.hp < (this.buildingHp.get(b.id) ?? b.hp) };
+      })].filter((r) => r.hit).sort((a, b) => b.raiders.length - a.raiders.length);
       const raid = raids[0];
       const pool = main.filter((s) => s.role !== 'artillery');
       if (raid && pool.length > 1) {
@@ -439,13 +448,17 @@ export class Commander {
     }
     this.defend = defenders.map((s) => s.id);
     this.zoneProgress = v.zones.map((z) => z.progress);
+    this.buildingHp = new Map(ownB.map((b) => [b.id, b.hp]));
 
     // capture teams: only infantry captures (EaW), so up to CAPTURE_TEAMS infantry squads go take free, safe zones other
-    // than the one the army is heading for. Sticky per squad; never split off mid-fight
-    const dangerous = (z: Zone) => [...this.memory.values()].some((mm) =>
+    // than the one the army is heading for, then pads they can take (no turret standing, or one that comes with the pad),
+    // nearest first. Sticky per squad; never split off mid-fight. Pads are numbered after the zones
+    const dangerous = (z: Vec) => [...this.memory.values()].some((mm) =>
       isArmy(mm.type.id) && v.tick - mm.tick < ZONE_DANGER_TTL && dist(mm.x, mm.y, z.x, z.y) < ZONE_DANGER_R);
-    const free = zonesToTake.filter(({ z }) => z !== nextZone && !dangerous(z));
-    const teams = new Map<number, number>(); // squad id -> zone index
+    const padsToTake = v.pads.map((z, j) => ({ z, i: v.zones.length + j })).filter(({ z }) => z.owner !== v.side && (!z.armed || z.capturable || z.owner === -1))
+      .sort((a, b) => dist(ac.x, ac.y, a.z.x, a.z.y) - dist(ac.x, ac.y, b.z.x, b.z.y));
+    const free = [...zonesToTake, ...padsToTake].filter(({ z }) => z !== nextZone && !dangerous(z));
+    const teams = new Map<number, number>(); // squad id -> zone index (pads after the zones)
     if (!contact && !this.cfg.noCaptureTeams) {
       for (const [id, zi] of this.captureTeams) if (free.some((f) => f.i === zi) && main.some((s) => s.id === id)) teams.set(id, zi);
       for (const { z, i } of free) {
@@ -456,7 +469,7 @@ export class Commander {
         teams.set(inf.reduce((a, s) => (dist(s.cx, s.cy, z.x, z.y) < dist(a.cx, a.cy, z.x, z.y) ? s : a)).id, i);
       }
       for (const [id, zi] of teams) {
-        const z = v.zones[zi];
+        const z = zi < v.zones.length ? v.zones[zi] : v.pads[zi - v.zones.length];
         want.push({ key: `cap${id}`, squads: [id], kind: 'attackMove', x: z.x, y: z.y, label: 'capture' });
       }
       main = main.filter((s) => !teams.has(s.id));
@@ -624,6 +637,8 @@ export class Commander {
       for (const d of want) d.squads = d.squads.filter((id) => !dashing.has(id)); // no other orders in the middle of a ram
       want = [...uses, ...want.filter((d) => d.squads.length || d.kind === 'land' || d.kind === 'drop')];
     }
+    const build = this.padBuild(v, theirs, enemyHome);
+    if (build) want.push(build);
     return this.emit(v, want);
   }
 
@@ -707,6 +722,19 @@ export class Commander {
     if (aaNear) return null;
     this.lastBuy = v.tick;
     return { key: `drop${v.tick}`, squads: [], kind: 'drop', x: at.x, y: at.y, cargo, label: 'drop' };
+  }
+
+  /** Spend the battle's budget: a turret on a pad we hold that has none (the one nearest the enemy first), of the kind
+   * that best counters what they have. One at a time; not while our generators are all down (it would stand silent). */
+  private padBuild(v: SideView, theirs: Force[], front: Vec): Desired | null {
+    if (v.budget < PAD.cost || v.pads.some((p) => p.building)) return null;
+    const hadPower = v.map.buildings.some((b) => b.type === 'generator' && b.side === v.side);
+    if (hadPower && !v.buildings.some((b) => b.side === v.side && b.typeId === 'generator')) return null;
+    const at = v.pads.map((p, i) => ({ p, i })).filter(({ p }) => p.owner === v.side && !p.kind && !p.armed)
+      .sort((a, b) => dist(front.x, front.y, a.p.x, a.p.y) - dist(front.x, front.y, b.p.x, b.p.y))[0];
+    if (!at) return null;
+    const type = TURRETS.map((id) => UNIT_BY_ID.get(id)!).sort((a, b) => counterValue(b, theirs) - counterValue(a, theirs) || a.id.localeCompare(b.id))[0];
+    return { key: `build${at.i}`, squads: [], kind: 'build', x: at.p.x, y: at.p.y, target: at.i, typeId: type.id, label: 'build' };
   }
 
   /** Spends APM tokens; skips orders that repeat what was already issued. */

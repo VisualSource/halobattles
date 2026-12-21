@@ -1,68 +1,108 @@
-import type { MapDef, Side, Vec, ZoneDef } from './types.ts';
+import { distanceField } from './flow.ts';
+import bastion from './maps/bastion.json' with { type: 'json' };
+import choke from './maps/choke.json' with { type: 'json' };
+import firebase from './maps/firebase.json' with { type: 'json' };
+import lanes from './maps/lanes.json' with { type: 'json' };
+import large from './maps/large.json' with { type: 'json' };
+import open from './maps/open.json' with { type: 'json' };
+import { BUILDINGS, PAD, SITES } from './data.ts';
+import type { BuildingDef, MapDef, PadDef, Side, Vec, ZoneDef } from './types.ts';
 
-type Rect = [c0: number, r0: number, c1: number, r1: number]; // inclusive cells
+const CELL = 4; // m
 
-/** Builds a map mirrored left/right from rocks and zones placed on the left half (side 0's home zone gets home: 0). */
-export function mirroredMap(id: string, name: string, cols: number, rows: number, cell: number, rocksLeft: Rect[], spawnLeft: Vec, zonesLeft: ZoneDef[] = [], coverLeft: Vec[] = []): MapDef {
-  const blocked = new Uint8Array(cols * rows);
-  for (const [c0, r0, c1, r1] of rocksLeft) {
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
-        blocked[r * cols + c] = 1;
-        blocked[r * cols + (cols - 1 - c)] = 1;
-      }
-    }
-  }
-  const width = cols * cell;
-  return {
-    id, name, width, height: rows * cell, cell, cols, rows, blocked,
-    spawns: [{ ...spawnLeft }, { x: width - spawnLeft.x, y: spawnLeft.y }],
-    // interleaved left/right so zone i and i^1 are mirror pairs
-    zones: zonesLeft.flatMap((z) => [{ ...z }, { ...z, x: width - z.x, home: z.home === undefined ? undefined : 1 as const }]),
-    cover: coverLeft.flatMap((c) => [{ ...c }, { x: width - c.x, y: c.y }]),
-  };
+/** A map as written in maps/*.json, in metres from the top left. Entries may carry a `name`: for people, the sim ignores it. */
+export interface MapFile {
+  name: string;
+  mirror?: boolean; // only the left half is written (side 0's); the right is its reflection
+  width: number;
+  height: number;
+  spawns: Vec[]; // side 0, then side 1 (mirror: side 0 only)
+  terrain: { type: string; rect?: number[]; poly?: number[][]; name?: string }[]; // rock | water; rect [x0, y0, x1, y1] or a polygon's corners
+  rows?: string[]; // the ground cell by cell, before terrain: one string per row, '#' rock, '~' water, anything else open (generated maps)
+  theme?: string; // how it looks (gen.ts THEMES); the sim ignores it
+  zones: (Omit<ZoneDef, 'home' | 'held'> & { home?: number; held?: number; name?: string })[];
+  cover: Vec[];
+  buildings?: (Omit<BuildingDef, 'side'> & { side: number; name?: string })[]; // side 0 or 1; type: an id in data.ts BUILDINGS
+  pads?: (Omit<PadDef, 'side' | 'kind'> & { side?: number; kind?: string; name?: string })[]; // side: who holds it at the start (none: neutral); turret: one already on it
 }
 
-export const MAPS: Record<string, () => MapDef> = {
-  open: () => mirroredMap('open', 'Open Field', 60, 40, 4,
-    [[14, 6, 16, 9], [20, 27, 23, 30], [25, 15, 27, 17], [9, 30, 10, 33]],
-    { x: 32, y: 80 }, [],
-    [{ x: 94, y: 66 }, { x: 102, y: 116 }, { x: 98, y: 34 }, { x: 76, y: 90 }]),
-  // room to manoeuvre: flanks need space beside a ~70 m wide army line
-  large: () => mirroredMap('large', 'Large Field', 100, 60, 4,
-    [[22, 8, 25, 12], [34, 44, 38, 48], [42, 24, 45, 28], [14, 46, 16, 50], [30, 16, 31, 19]],
-    { x: 40, y: 120 }, [],
-    [{ x: 162, y: 106 }, { x: 164, y: 186 }, { x: 170, y: 60 }, { x: 140, y: 130 }]),
-  // a 32 m wall down the middle (cols 36-43) with two 20 m gaps (rows 8-12 and 37-41): two routes, chokes to hold
-  choke: () => mirroredMap('choke', 'Chokepoints', 80, 50, 4,
-    [[36, 0, 39, 7], [36, 13, 39, 36], [36, 42, 39, 49], [20, 22, 22, 27], [12, 6, 14, 9], [12, 40, 14, 43]],
-    { x: 36, y: 100 }, [],
-    [{ x: 134, y: 42 }, { x: 134, y: 158 }, { x: 106, y: 70 }, { x: 106, y: 130 }]),
-  // three lanes split by two long walls (rows 15-17 and 32-34, cols 18-81) with a 32 m crossing in the middle (cols 46-53)
-  lanes: () => mirroredMap('lanes', 'Lanes', 100, 50, 4,
-    [[18, 15, 45, 17], [18, 32, 45, 34], [30, 6, 31, 8], [30, 41, 31, 43]],
-    { x: 32, y: 100 }, [],
-    [{ x: 178, y: 30 }, { x: 178, y: 170 }, { x: 174, y: 84 }, { x: 174, y: 116 }]),
-  // original economy test map (480x400 m): a fortress blocks the centre so the field splits into a north lane and a
-  // south lane, a river with two fords per side cuts off a southern base site, and five base sites per side run from
-  // a safe home through two expansions to two contested forward sites beside the fortress
-  bastion: () => mirroredMap('bastion', 'Bastion', 120, 100, 4,
-    [
-      [52, 40, 59, 59], [50, 44, 51, 55], [55, 36, 59, 39], [55, 60, 59, 63], // fortress (mirrors to cols 50-69)
-      [0, 78, 15, 80], [22, 78, 37, 80], [44, 78, 59, 80], // river, fords at cols 16-21 and 38-43
-      [20, 20, 26, 24], [36, 6, 40, 14], [36, 28, 39, 33], [28, 40, 31, 50], [8, 30, 12, 34], // north / west rocks
-      [36, 64, 39, 68], [30, 86, 33, 92], // south lane and deep south (kept clear of the zones)
-    ],
-    { x: 40, y: 200 },
-    [
-      { x: 40, y: 200, r: 22, home: 0 }, // home
-      { x: 90, y: 60, r: 18 }, // north expansion
-      { x: 100, y: 345, r: 18 }, // deep south, across the river
-      { x: 176, y: 100, r: 18 }, // forward north, beside the fortress
-      { x: 180, y: 290, r: 18 }, // forward south lane
-    ],
-    [{ x: 66, y: 200 }, { x: 112, y: 66 }, { x: 112, y: 332 }, { x: 196, y: 90 }, { x: 198, y: 282 }]), // by the zones, towards the enemy
-};
+/** Turns a map file into the sim's grid. Maps are written by hand, so every mistake says what and where. */
+export function loadMap(id: string, f: MapFile): MapDef {
+  const fail = (what: string): never => { throw new Error(`map ${id}: ${what}`); };
+  const cols = f.width / CELL, rows = f.height / CELL, blocked = new Uint8Array(cols * rows || 0);
+  if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 1 || rows < 1) fail(`width and height must be multiples of ${CELL}`);
+  if (f.mirror && cols % 2) fail(`a mirrored map's width must be a multiple of ${CELL * 2}`);
+  if (f.rows) {
+    if (f.mirror || f.rows.length !== rows || f.rows.some((r) => r.length !== cols)) fail(`rows: needs ${rows} strings of ${cols} cells, and no mirror`);
+    f.rows.forEach((s, r) => { for (let c = 0; c < cols; c++) blocked[r * cols + c] = s[c] === '#' ? 1 : s[c] === '~' ? 2 : 0; });
+  }
+  for (const [i, t] of f.terrain.entries()) {
+    const where = `terrain ${i}${t.name ? ` (${t.name})` : ''}`, kind = ['rock', 'water'].indexOf(t.type) + 1;
+    if (!kind) fail(`${where}: type must be rock or water`);
+    const [x0, y0, x1, y1] = t.rect ?? [], poly = t.poly ?? [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+    if (poly.length < 3 || !poly.every((p) => p.length === 2 && p.every(Number.isFinite))) fail(`${where}: needs a rect [x0, y0, x1, y1] or a poly of 3 or more [x, y]`);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      if (!inside(poly, (c + 0.5) * CELL, (r + 0.5) * CELL)) continue; // a cell belongs to the shape its middle is in
+      blocked[r * cols + c] = kind;
+      if (f.mirror) blocked[r * cols + cols - 1 - c] = kind;
+    }
+  }
+  const flip = <T extends Vec>(p: T): T => ({ ...p, x: f.width - p.x }), both = <T extends Vec>(ps: T[], other = flip<T>): T[] => (f.mirror ? ps.flatMap((p) => [{ ...p }, other(p)]) : ps.map((p) => ({ ...p })));
+  const swap = (s?: Side) => (s === undefined ? undefined : (1 - s) as Side);
+  const spawns = both(f.spawns);
+  if (spawns.length !== 2) fail(`needs ${f.mirror ? 'one spawn (the other is mirrored)' : 'two spawns'}`);
+  const zones = both(f.zones as ZoneDef[], (z) => ({ ...flip(z), home: swap(z.home), held: swap(z.held) }));
+  const buildings = both(f.buildings ?? [], (b) => ({ ...flip(b), side: 1 - b.side })) as BuildingDef[];
+  const stand = (p: Vec, R: number, where: string) => { // a building's ground: the cells whose middle is under its square
+    const under = (v: number, i: number) => Math.abs((i + 0.5) * CELL - v) < R;
+    if (p.x - R < 0 || p.y - R < 0 || p.x + R > f.width || p.y + R > f.height) fail(`${where}: off the map`);
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      if (!under(p.x, c) || !under(p.y, r)) continue;
+      if (blocked[r * cols + c]) fail(`${where}: stands on rock, water or another building`);
+      blocked[r * cols + c] = 3;
+    }
+  };
+  const typeOk = (type: string | undefined, where: string) => {
+    if (!BUILDINGS.some((t) => t.id === type)) fail(`${where}: type must be one of ${BUILDINGS.map((t) => t.id).join(', ')}`);
+  };
+  for (const b of buildings) {
+    const where = `building ${b.type} at ${b.x}, ${b.y}`;
+    typeOk(b.type, where);
+    if (b.side !== 0 && b.side !== 1) fail(`${where}: side must be 0 or 1`);
+    stand(b, BUILDINGS.find((t) => t.id === b.type)!.radius, where);
+  }
+  const pads = both(f.pads ?? [], (p) => ({ ...flip(p), side: p.side === undefined ? undefined : 1 - p.side })) as PadDef[];
+  for (const p of pads) { // a pad's ground is always blocked, turret or not, so flow fields never change mid-battle
+    const where = `pad at ${p.x}, ${p.y}`;
+    if (![undefined, 0, 1].includes(p.side)) fail(`${where}: side must be 0 or 1`);
+    if (p.turret !== undefined) typeOk(p.turret, where);
+    if (p.turret !== undefined && p.side === undefined) fail(`${where}: a turret needs a side`);
+    if (p.kind !== undefined && (!Object.hasOwn(SITES, p.kind) || p.turret !== undefined)) fail(`${where}: kind must be one of ${Object.keys(SITES).join(', ')}, with no turret`);
+    stand(p, PAD.half, where);
+  }
+  const m: MapDef = { id, name: f.name, width: f.width, height: f.height, cell: CELL, cols, rows, blocked, spawns: spawns as [Vec, Vec], zones, cover: both(f.cover), buildings, pads, theme: f.theme };
+  const walk = distanceField(m, cellIndex(m, spawns[0].x, spawns[0].y)).dist;
+  for (const [kind, ps] of Object.entries({ spawn: m.spawns, zone: zones, cover: m.cover })) for (const p of ps) {
+    if (isBlocked(m, p.x, p.y)) fail(`${kind} at ${p.x}, ${p.y} is off the map or in rock, water or a building`);
+    if (walk[cellIndex(m, p.x, p.y)] === 0x7fffffff) fail(`${kind} at ${p.x}, ${p.y} can't be reached on foot`);
+  }
+  for (const p of pads) if (walk[cellIndex(m, nearestOpen(m, p).x, nearestOpen(m, p).y)] === 0x7fffffff) fail(`pad at ${p.x}, ${p.y} can't be reached on foot`);
+  for (const z of zones) if (!(z.r > 0) || ![undefined, 0, 1].includes(z.home) || ![undefined, 0, 1].includes(z.held)) fail(`zone at ${z.x}, ${z.y}: needs r > 0, and home and held are 0 or 1`);
+  return m;
+}
+
+/** Is a point inside a polygon? (how many edges a ray to the right crosses) */
+export function inside(poly: number[][], x: number, y: number): boolean {
+  let odd = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [ax, ay] = poly[i], [bx, by] = poly[j];
+    if (ay > y !== by > y && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) odd = !odd;
+  }
+  return odd;
+}
+
+const FILES: Record<string, MapFile> = { open, large, choke, lanes, bastion, firebase }; // a new map: its file, its import, its name here
+export const MAPS: Record<string, () => MapDef> = Object.fromEntries(Object.entries(FILES).map(([id, f]) => [id, () => loadMap(id, f)]));
 
 /** Column of x. A point exactly on a cell edge goes to the cell nearer the map centre, so x and width-x mirror exactly. */
 export function colOf(m: MapDef, x: number): number {
@@ -78,7 +118,7 @@ export function cellIndex(m: MapDef, x: number, y: number): number {
 
 export function isBlocked(m: MapDef, x: number, y: number): boolean {
   if (x < 0 || y < 0 || x >= m.width || y >= m.height) return true;
-  return m.blocked[cellIndex(m, x, y)] === 1;
+  return m.blocked[cellIndex(m, x, y)] !== 0;
 }
 
 /** Nearest open point (cell centre if p is blocked), clamped to the map. */

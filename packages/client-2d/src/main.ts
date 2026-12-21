@@ -78,9 +78,9 @@ function frame(): void {
 
   ctx.fillStyle = '#1d2a1f';
   ctx.fillRect(0, 0, map.width, map.height);
-  ctx.fillStyle = '#4a4f57';
   for (let i = 0; i < map.blocked.length; i++) {
-    if (map.blocked[i]) ctx.fillRect((i % map.cols) * map.cell, Math.floor(i / map.cols) * map.cell, map.cell, map.cell);
+    ctx.fillStyle = map.blocked[i] === 2 ? '#24506e' : '#4a4f57'; // water, rock
+    if (map.blocked[i] === 1 || map.blocked[i] === 2) ctx.fillRect((i % map.cols) * map.cell, Math.floor(i / map.cols) * map.cell, map.cell, map.cell);
   }
   map.spawns.forEach((s, i) => { ctx.strokeStyle = SIDE_COLOR[i]; ctx.lineWidth = 0.5; ctx.beginPath(); ctx.arc(s.x, s.y, 6, 0, Math.PI * 2); ctx.stroke(); });
   ctx.strokeStyle = '#b09a6a'; ctx.lineWidth = 1; // cover spots

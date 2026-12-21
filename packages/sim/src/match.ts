@@ -1,6 +1,6 @@
 import { Commander, type BotConfig } from './ai/commander.ts';
-import { DEFAULT_ARMY, DEFAULT_ARRIVALS, TICK_HZ, type Arrival } from './data.ts';
-import { MAPS } from './map.ts';
+import { ASSAULT_ARMY, BUDGET, DEFAULT_ARMY, DEFAULT_ARRIVALS, TICK_HZ, type Arrival } from './data.ts';
+import { findMap } from './gen.ts';
 import { createWorld, stateHash, step, type World } from './sim.ts';
 import type { ArmySpec, Command } from './types.ts';
 import { buildView } from './view.ts';
@@ -19,12 +19,16 @@ export interface MatchSetup {
 export interface Match { world: World; bots: [Commander, Commander]; human: [boolean, boolean] }
 
 export function createMatch(o: MatchSetup): Match {
-  const mapFn = MAPS[o.map ?? 'open'];
+  const mapFn = findMap(o.map ?? 'open');
   if (!mapFn) throw new Error(`unknown map ${o.map}`);
   return {
     world: (() => {
       const map = mapFn(), arrivals = o.sandbox || !map.zones.length ? [] : o.arrivals ?? DEFAULT_ARRIVALS;
-      const w = createWorld({ map, seed: o.seed, armies: o.sandbox ? [[], []] : o.armies ?? [DEFAULT_ARMY, DEFAULT_ARMY], jitter: o.jitter, arrivals });
+      // an assault (only one side has a headquarters): a big attacker against a skeleton defender
+      const hq = map.buildings.filter((b) => b.type === 'hq').map((b) => b.side), { attacker: A, defender: D } = ASSAULT_ARMY;
+      const armies: [ArmySpec[], ArmySpec[]] = hq.length === 1 ? (hq[0] === 1 ? [A, D] : [D, A]) : [DEFAULT_ARMY, DEFAULT_ARMY];
+      const budget: [number, number] = hq.length === 1 ? (hq[0] === 1 ? [BUDGET.attacker, BUDGET.defender] : [BUDGET.defender, BUDGET.attacker]) : [BUDGET.even, BUDGET.even];
+      const w = createWorld({ map, seed: o.seed, armies: o.sandbox ? [[], []] : o.armies ?? armies, jitter: o.jitter, arrivals, budget: o.sandbox ? [1e9, 1e9] : budget });
       w.sandbox = !!o.sandbox;
       return w;
     })(),

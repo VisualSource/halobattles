@@ -1,10 +1,10 @@
 import { canHit, hitChance, mult, shotDamage } from './combat.ts';
-import { AIM_TOL, COVER, COVERED, DROP_CAP, DROP_SHIP, DT, LAND_S, RAM, REINFORCE_CLEAR_R, ZONE_SIGHT, LAST_STAND, STALL_SECONDS, TICK_HZ, UNIT_BY_ID, VET, ZONE_CAPTURE_S, popCap, type Arrival } from './data.ts';
-import { FlowCache, clearLine, distanceField, groundDist, stepToward } from './flow.ts';
+import { AIM_TOL, COVER, COVERED, DROP_CAP, DROP_SHIP, DT, LAND_S, RAM, REINFORCE_CLEAR_R, ZONE_SIGHT, LAST_STAND, STALL_SECONDS, PAD, SITES, TICK_HZ, TIME_LIMIT, TURRETS, UNIT_BY_ID, VET, UNIT_TYPES, ZONE_CAPTURE_S, popCap, type Arrival } from './data.ts';
+import { FlowCache, clearLine, distanceField, groundDist, sightField, sightLine, stepToward } from './flow.ts';
 import { cellIndex, dropEntry, isBlocked, nearestOpen } from './map.ts';
 import { rng } from './rng.ts';
 import { SpatialHash } from './spatial.ts';
-import type { ArmySpec, Command, Landing, MapDef, Projectile, Ship, Shot, Side, Squad, Stance, Unit, UnitType, Vec, Zone } from './types.ts';
+import type { ArmySpec, Command, Landing, MapDef, Pad, Projectile, Ship, Shot, Side, Squad, Stance, Unit, UnitType, Vec, Zone } from './types.ts';
 
 export interface World {
   tick: number;
@@ -19,7 +19,8 @@ export interface World {
   commandLog: Command[]; // seed + this = replay
   hits: [squad: number, unit: number, damage: number][]; // this tick's damage by attacker (experience)
   shots: Shot[]; // instant hits this tick (for renderers)
-  fog: [Uint8Array, Uint8Array];
+  fog: [Uint8Array, Uint8Array]; // ground each side sees
+  sky: [Uint8Array, Uint8Array]; // and the air above it: aircraft show over rock that hides the ground behind
   hash: SpatialHash;
   flow: FlowCache;
   winner: Side | -1 | null; // -1 = draw
@@ -41,23 +42,31 @@ export interface World {
   shipsLost: [number, number];
   log: string[];
   sandbox: boolean; // free spawning, no win condition (testing by hand)
+  garrisonT: Map<number, number>; // building unit id -> s it has been short of its garrison
+  garrisonLeft: Map<number, number>; // building unit id -> replacements it still has (absent: no end)
+  pads: Pad[];
+  budget: [number, number]; // what each side may still spend this battle (turrets on pads)
+  gens: [number[], number[]]; // each side's generators (unit ids): its turrets fire while one stands; none at the start = no power needed
+  hq: [number, number]; // each side's headquarters (unit id), -1 none: a side that has one loses when it falls, and only then
 }
 
 const STANCES: Stance[] = ['aggressive', 'defensive', 'holdFire'];
 
-export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[], ArmySpec[]]; jitter?: number; arrivals?: Arrival[] }): World {
+export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[], ArmySpec[]]; jitter?: number; arrivals?: Arrival[]; budget?: [number, number] }): World {
   const m = o.map;
   const w: World = {
     tick: 0, seed: o.seed, rand: rng(o.seed), luck: [rng(o.seed ^ 0x5bd1e995), rng(o.seed ^ 0x5bd1e995)], map: m, units: [], squads: [], projectiles: [],
     pending: [], commandLog: [], shots: [], hits: [],
     fog: [new Uint8Array(m.cols * m.rows), new Uint8Array(m.cols * m.rows)],
+    sky: [new Uint8Array(m.cols * m.rows), new Uint8Array(m.cols * m.rows)],
     hash: new SpatialHash(m.width, m.height), flow: new FlowCache(m),
     winner: null, stalled: false, lastProgress: 0, minGap: Infinity, minZoneGap: [Infinity, Infinity], damageDealt: [0, 0], dealtBy: [{}, {}], takenBy: [{}, {}], log: [],
     roster: [{}, {}], kills: [{}, {}],
-    zones: m.zones.map((z) => ({ ...z, owner: z.home ?? -1, progress: z.home === 0 ? 1 : z.home === 1 ? -1 : 0 })),
+    zones: m.zones.map((z) => { const owner = z.home ?? z.held ?? -1; return { ...z, owner, progress: owner === 0 ? 1 : owner === 1 ? -1 : 0 }; }),
     reserve: [{}, {}], orbit: [{ ships: 0, units: {} }, { ships: 0, units: {} }], arrivals: o.arrivals ?? [],
     landings: [], ships: [], shipsLost: [0, 0],
-    sandbox: false,
+    sandbox: false, hq: [-1, -1], budget: o.budget ?? [0, 0], gens: [[], []],
+    pads: m.pads.map((p) => { const owner = p.side ?? -1; return { ...p, r: PAD.r, owner, progress: owner === 0 ? 1 : owner === 1 ? -1 : 0, gun: -1, build: null }; }), garrisonT: new Map(), garrisonLeft: new Map(),
   };
   for (const side of [0, 1] as Side[]) {
     const spawn = m.spawns[side], fwd = side === 0 ? 1 : -1;
@@ -83,6 +92,16 @@ export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[],
       }
     }
   }
+  for (const b of m.buildings) { // after the armies, so their ids stay as they were on maps without buildings
+    const u = addBuilding(w, b.side, b.type, b);
+    if (b.type === 'hq') w.hq[b.side] = u.id;
+    if (b.type === 'generator') w.gens[b.side].push(u.id);
+  }
+  for (const p of w.pads) if (p.turret) p.gun = addBuilding(w, p.side!, p.turret, p).id;
+  for (const u of [...w.units]) if (u.type.garrison) { // out from the start, as in EaW
+    for (let k = 0; k < u.type.garrison.n; k++) sendGarrison(w, u);
+    if (u.type.garrison.reserve !== undefined) w.garrisonLeft.set(u.id, u.type.garrison.reserve);
+  }
   updateFog(w);
   return w;
 }
@@ -90,23 +109,23 @@ export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[],
 /** Sandbox: drop a squad anywhere, free. Trust boundary (comes from a client): validated, clamped to open ground. */
 export function spawnSquad(w: World, side: Side, typeId: string, x: number, y: number): boolean {
   const type = UNIT_BY_ID.get(typeId);
-  if (!w.sandbox || (side !== 0 && side !== 1) || !type || !Number.isFinite(x) || !Number.isFinite(y)) return false;
+  if (!w.sandbox || (side !== 0 && side !== 1) || !type || type.role === 'building' || !Number.isFinite(x) || !Number.isFinite(y)) return false;
   addSquad(w, side, type, nearestOpen(w.map, { x, y }), false);
   return true;
 }
 
-function addSquad(w: World, side: Side, type: UnitType, p: Vec, starting = true): void {
+function addSquad(w: World, side: Side, type: UnitType, p: Vec, starting = true, from = -1): void {
   const s: Squad = {
     id: w.squads.length, side, type, units: [], order: { kind: 'none', x: p.x, y: p.y, target: -1 },
     stance: 'aggressive', anchorX: p.x, anchorY: p.y, state: 'idle', engage: -1,
-    cx: p.x, cy: p.y, hpFrac: 1, alive: true, groupSpeed: Infinity, deploy: 'mobile', deployT: 0, abilityT: 0, dashT: 0, cover: -1, xp: 0, level: 0,
+    cx: p.x, cy: p.y, hpFrac: 1, alive: true, groupSpeed: Infinity, deploy: 'mobile', deployT: 0, abilityT: 0, dashT: 0, cover: -1, xp: 0, level: 0, from,
   };
   for (let i = 0; i < type.squadSize; i++) {
     const { x: slotX, y: slotY } = slotOf(type, i, side);
     const at = nearestOpen(w.map, { x: p.x + slotX, y: p.y + slotY }); // never spawn inside rock
     const u: Unit = {
       id: w.units.length, type, side, squad: s.id, x: at.x, y: at.y, facing: side === 0 ? 0 : Math.PI,
-      hp: type.hp, cooldown: 0, windup: 0, target: -1, aim: side === 0 ? 0 : Math.PI, down: 0, cooldown2: 0, target2: -1, slotX, slotY, vx: 0, vy: 0, speed: 0, alive: true,
+      hp: type.hp, cooldown: 0, windup: 0, target: -1, aim: side === 0 ? 0 : Math.PI, down: 0, cooldown2: 0, burst: 0, target2: -1, slotX, slotY, vx: 0, vy: 0, speed: 0, alive: true,
     };
     w.units.push(u);
     s.units.push(u);
@@ -115,6 +134,14 @@ function addSquad(w: World, side: Side, type: UnitType, p: Vec, starting = true)
   if (starting) w.roster[side][type.id] = (w.roster[side][type.id] ?? 0) + type.squadSize; // reinforcements aren't public
 }
 
+/** Can a side see this unit? For a spot on the ground, use visible. */
+export function sees(w: World, side: Side, u: { type: UnitType; x: number; y: number }): boolean {
+  return (u.type.cls === 'air' ? w.sky : w.fog)[side][cellIndex(w.map, u.x, u.y)] === 1;
+}
+/** Nothing in the way of a straight shot: rock stops it, except to or from aircraft. Artillery lobs over anything. */
+function lineOfFire(w: World, t: UnitType, from: Vec, e: Unit): boolean {
+  return t.cls === 'air' || e.type.cls === 'air' || t.role === 'artillery' || sightLine(w.map, cellIndex(w.map, from.x, from.y), cellIndex(w.map, e.x, e.y));
+}
 export function visible(w: World, side: Side, x: number, y: number): boolean {
   return w.fog[side][cellIndex(w.map, x, y)] === 1;
 }
@@ -125,11 +152,12 @@ function applyCommand(w: World, c: Command): void {
   if (c.side !== 0 && c.side !== 1) return;
   if (c.kind === 'land') { land(w, c); return; }
   if (c.kind === 'drop') { drop(w, c); return; }
+  if (c.kind === 'build') { build(w, c); return; }
   if (!Array.isArray(c.squads)) return;
   let ss = [...new Set(c.squads)]
     .filter((id) => Number.isInteger(id))
     .map((id) => w.squads[id])
-    .filter((s) => s && s.alive && s.side === c.side);
+    .filter((s) => s && s.alive && s.side === c.side && s.type.role !== 'building'); // buildings take no orders
   if (!ss.length) return;
   w.commandLog.push(c);
 
@@ -233,6 +261,7 @@ function updateCover(w: World, s: Squad): void {
 function useAbility(w: World, s: Squad, at: Vec): boolean {
   const ab = s.type.ability!, up = s.units.filter((u) => u.alive && u.down <= 0);
   if (!up.length || Math.hypot(at.x - s.cx, at.y - s.cy) > ab.range) return false;
+  if (ab.shot?.n === 1 && !sightLine(w.map, cellIndex(w.map, s.cx, s.cy), cellIndex(w.map, at.x, at.y))) return false; // canister flies flat; grenades and barrages arc over rock
   s.abilityT = ab.cooldown;
   if (ab.dash) {
     const d = Math.hypot(at.x - s.cx, at.y - s.cy) || 1, k = 1 + ab.dash.past / d; // through them, not up to them
@@ -248,7 +277,7 @@ function useAbility(w: World, s: Squad, at: Vec): boolean {
     const tx = at.x + Math.cos(a) * d * (s.side === 0 ? 1 : -1), ty = at.y + Math.sin(a) * d;
     if (s.type.turret) u.aim = Math.atan2(ty - u.y, tx - u.x);
     w.projectiles.push({ x: u.x, y: u.y, tx, ty, side: s.side, squad: s.id, type: s.type, ability: ab, d0: Math.hypot(tx - u.x, ty - u.y) });
-    w.shots.push({ x1: u.x, y1: u.y, x2: tx, y2: ty, side: s.side, fx: 1, r: shot.splash });
+    w.shots.push({ x1: u.x, y1: u.y, x2: tx, y2: ty, side: s.side, fx: 1, r: shot.splash, id: u.id });
   }
   return true;
 }
@@ -256,7 +285,7 @@ function useAbility(w: World, s: Squad, at: Vec): boolean {
 /** Field population in use: squads alive, plus landings and drop ships under way (their cap is reserved at the order). */
 export function popUsed(w: World, side: Side): number {
   let n = 0;
-  for (const s of w.squads) if (s.alive && s.side === side) n += s.type.pop;
+  for (const s of w.squads) if (s.alive && s.side === side && s.from < 0) n += s.type.pop; // a building's garrison is free
   for (const l of w.landings) if (l.side === side) for (const id of l.typeIds) n += UNIT_BY_ID.get(id)!.pop;
   for (const sh of w.ships) if (sh.side === side && !sh.back) for (const id of sh.cargo) n += UNIT_BY_ID.get(id)!.pop;
   return n;
@@ -392,6 +421,7 @@ export function step(w: World, cmds: Command[] = []): void {
   w.shots = [];
   w.hits = [];
   updateDeployment(w);
+  updateGarrisons(w);
   w.hash.rebuild(w.units);
   updateSquads(w);
 
@@ -437,14 +467,74 @@ export function step(w: World, cmds: Command[] = []): void {
   updateFog(w);
   watchdog(w, total + (captured ? 1 : 0)); // a zone changing hands is progress too
 
-  // a side is out with nothing on the field (or coming down) and nothing it can still bring down: no zone to land at,
-  // or no reserve and no drop ship with ground cargo in orbit
+  // a side with a headquarters is out when it falls. Any other side is out with nothing on the field (or coming down) and
+  // nothing it can still bring down: no zone to land at, or no reserve and no drop ship with ground cargo in orbit
   const alive = [0, 0];
-  for (const u of w.units) if (u.alive) alive[u.side]++;
+  for (const u of w.units) if (u.alive && u.type.role !== 'building') alive[u.side]++;
   for (const x of [...w.landings, ...w.ships]) alive[x.side]++;
-  const out = ([0, 1] as Side[]).map((sd) => !alive[sd] && !canDeploy(w, sd));
+  const out = ([0, 1] as Side[]).map((sd) => (w.hq[sd] >= 0 ? !w.units[w.hq[sd]].alive : !alive[sd] && !canDeploy(w, sd)));
+  // spent: nothing on the field, nothing to bring down and no garrison left to come out. Two spent sides can't change
+  // anything any more (two headquarters standing, nobody to attack them): judge now as at the time limit
+  const spent = ([0, 1] as Side[]).map((sd) => !alive[sd] && !canDeploy(w, sd)
+    && !w.units.some((u) => u.alive && u.side === sd && u.type.garrison && w.garrisonLeft.get(u.id) !== 0));
   if (!w.sandbox && (out[0] || out[1])) w.winner = out[0] && out[1] ? -1 : out[0] ? 1 : 0;
+  else if (!w.sandbox && (w.hq[0] >= 0 || w.hq[1] >= 0) && (w.tick + 1 >= TIME_LIMIT * TICK_HZ || (spent[0] && spent[1]))) {
+    // time's up (EaW): more zones wins; a tie goes to the side with a headquarters, a draw if both have one
+    const held = ([0, 1] as Side[]).map((sd) => w.zones.filter((z) => z.owner === sd).length);
+    w.winner = held[0] !== held[1] ? (held[0] > held[1] ? 0 : 1) : w.hq[0] >= 0 && w.hq[1] >= 0 ? -1 : w.hq[0] >= 0 ? 0 : 1;
+    w.log.push(`t=${(w.tick / TICK_HZ).toFixed(1)}s ${spent[0] && spent[1] ? 'both sides spent' : 'time limit'}: zones ${held[0]}-${held[1]}, ${w.winner < 0 ? 'draw' : `side ${w.winner} wins`}`);
+  }
   w.tick++;
+}
+
+function addBuilding(w: World, side: Side, typeId: string, p: Vec): Unit {
+  addSquad(w, side, UNIT_BY_ID.get(typeId)!, p, false);
+  const u = w.units[w.units.length - 1];
+  u.x = p.x; u.y = p.y; // addSquad moved it off its own (blocked) ground
+  return u;
+}
+
+/** A turret fires only with power: one of its side's generators standing (a side that started without one needs none), and,
+ * on a pad, the pad held by its side (an emplacement being captured goes quiet once the pad turns neutral). */
+function powered(w: World, u: Unit): boolean {
+  if (u.type.role !== 'building') return true;
+  const g = w.gens[u.side];
+  if (g.length && !g.some((id) => w.units[id].alive)) return false;
+  const pad = w.pads.find((p) => p.gun === u.id);
+  return !pad || pad.owner === u.side;
+}
+
+/** Build a turret on a pad the side holds, or switch the one there to another kind: paid from the battle's budget, up in PAD.buildS. */
+function build(w: World, c: Command): void {
+  const p = Number.isInteger(c.target) ? w.pads[c.target!] : undefined, type = c.typeId;
+  if (!p || p.kind || p.owner !== c.side || p.build || typeof type !== 'string' || !TURRETS.includes(type)) return;
+  const gun = p.gun >= 0 && w.units[p.gun].alive ? w.units[p.gun] : null;
+  if (gun && (gun.side !== c.side || gun.type.id === type)) return;
+  const cost = gun ? PAD.change : PAD.cost;
+  if (w.budget[c.side] < cost) return;
+  w.budget[c.side] -= cost;
+  p.build = { side: c.side, type, t: PAD.buildS * TICK_HZ };
+  w.commandLog.push(c);
+}
+
+/** A building short of its garrison sends a new squad every `every` s while it stands. */
+function updateGarrisons(w: World): void {
+  for (const u of w.units) {
+    const g = u.type.garrison;
+    if (!g || !u.alive || w.garrisonLeft.get(u.id) === 0) continue;
+    const out = w.squads.filter((s) => s.alive && s.from === u.id).length, t = out < g.n ? (w.garrisonT.get(u.id) ?? 0) + DT : 0;
+    if (t < g.every) { w.garrisonT.set(u.id, t); continue; }
+    sendGarrison(w, u);
+    w.garrisonT.set(u.id, 0);
+    const left = w.garrisonLeft.get(u.id);
+    if (left !== undefined) w.garrisonLeft.set(u.id, left - 1);
+  }
+}
+
+/** One garrison squad out of its building's door: the side facing the enemy's spawn. */
+function sendGarrison(w: World, b: Unit): void {
+  const e = w.map.spawns[1 - b.side], d = Math.hypot(e.x - b.x, e.y - b.y) || 1, r = b.type.radius + 6;
+  addSquad(w, b.side, UNIT_BY_ID.get(b.type.garrison!.type)!, nearestOpen(w.map, { x: b.x + ((e.x - b.x) / d) * r, y: b.y + ((e.y - b.y) / d) * r }), false, b.id);
 }
 
 /** Can this side still bring anything down: a zone to land at, and a reserve or a drop ship with ground cargo. */
@@ -489,7 +579,7 @@ function updateSquads(w: World): void {
     if (o.kind === 'attack') {
       const t = w.squads[o.target];
       if (!t.alive) { s.order = { kind: 'none', x: s.cx, y: s.cy, target: -1 }; s.anchorX = s.cx; s.anchorY = s.cy; } // its new post
-      else if (visible(w, s.side, t.cx, t.cy)) { o.x = t.cx; o.y = t.cy; }
+      else if (sees(w, s.side, { type: t.type, x: t.cx, y: t.cy })) { o.x = t.cx; o.y = t.cy; }
     }
 
     updateCover(w, s);
@@ -501,11 +591,11 @@ function updateSquads(w: World): void {
     if (armed && s.cover < 0 && s.stance !== 'holdFire' && (k === 'attackMove' || k === 'attack' || (k === 'none' && s.stance === 'aggressive'))) {
       let best = Infinity;
       // an idle squad fights only what it can reach without leaving its leash. Orders have none: the player sent them
-      const ok = (e: Unit) => e.side !== s.side && canHit(s.type, e.type) && visible(w, s.side, e.x, e.y)
+      const ok = (e: Unit) => e.side !== s.side && canHit(s.type, e.type) && sees(w, s.side, e)
         && (k !== 'none' || Math.hypot(e.x - s.anchorX, e.y - s.anchorY) <= s.type.leash + s.type.range);
       w.hash.query(s.cx, s.cy, s.type.range + s.type.aggro, (e, d2) => {
         if (!ok(e)) return;
-        if (k === 'attack' && e.squad !== s.order.target) return;
+        if (k === 'attack' ? e.squad !== s.order.target : !lineOfFire(w, s.type, { x: s.cx, y: s.cy }, e)) return; // unordered, nobody runs round a wall at what a friend sees
         if (d2 < best) { best = d2; s.engage = e.id; }
       });
       // aggro is for noticing; once in a fight it keeps after a runner up to its leash
@@ -528,7 +618,7 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
   }
   const locked = t.deployTime > 0 && s.deploy !== 'mobile'; // deployed, deploying or packing: can't move
   const armed = !t.deployTime || s.deploy === 'deployed'; // must be deployed to fire
-  const fireAllowed = armed && s.stance !== 'holdFire' && ((o.kind !== 'retreat' && o.kind !== 'move' && o.kind !== 'ability') || t.fireOnMove);
+  const fireAllowed = armed && powered(w, u) && s.stance !== 'holdFire' && ((o.kind !== 'retreat' && o.kind !== 'move' && o.kind !== 'ability') || t.fireOnMove);
   // mobile artillery can't fire but still backs off from enemies inside its minimum range: without that it walked into
   // them, never had a target far enough to deploy for, and two of them stood on each other forever (open seed 23)
   const backOff = !fireAllowed && t.minRange > 0 && !locked && s.stance !== 'holdFire' && (o.kind === 'attack' || o.kind === 'attackMove' || o.kind === 'none');
@@ -564,24 +654,24 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
     separate(w, u);
   }
 
-  const ship = t.role === 'antiAir' && fireAllowed ? w.ships.find((sh) => sh.side !== u.side && Math.hypot(sh.x - u.x, sh.y - u.y) <= t.range && visible(w, u.side, sh.x, sh.y)) : undefined;
+  const ship = t.role === 'antiAir' && fireAllowed ? w.ships.find((sh) => sh.side !== u.side && Math.hypot(sh.x - u.x, sh.y - u.y) <= t.range && sees(w, u.side, { type: DROP_SHIP, x: sh.x, y: sh.y })) : undefined;
   if (ship && !moved) { // anti-air takes a drop ship over anything else (only it can)
     u.windup += DT;
     if (aimAt(u, ship, moved) && u.windup >= t.windup && u.cooldown <= 0) {
-      u.cooldown = t.cooldown;
+      reload(u, t);
       const hit = shotDamage(t, DROP_SHIP) * VET.damage[s.level]; // no experience for ships: they cost nothing
       ship.dmg += hit;
       w.dealtBy[u.side][t.id] = (w.dealtBy[u.side][t.id] ?? 0) + hit;
-      w.shots.push({ x1: u.x, y1: u.y, x2: ship.x, y2: ship.y, side: u.side });
+      w.shots.push({ x1: u.x, y1: u.y, x2: ship.x, y2: ship.y, side: u.side, id: u.id });
     }
   } else if (target && (!moved || t.fireOnMove)) {
     u.windup += DT; // wind-up only resets when the unit moves
     if (aimAt(u, target, moved) && u.windup >= t.windup && u.cooldown <= 0) {
-      u.cooldown = t.cooldown;
+      reload(u, t);
       if (t.projectileSpeed > 0) {
         const at = aimPoint(w, u, target, moved);
         w.projectiles.push({ x: u.x, y: u.y, tx: at.x, ty: at.y, side: u.side, squad: u.squad, type: t, d0: Math.hypot(at.x - u.x, at.y - u.y) });
-        w.shots.push({ x1: u.x, y1: u.y, x2: at.x, y2: at.y, side: u.side, fx: 1, r: t.splash });
+        w.shots.push({ x1: u.x, y1: u.y, x2: at.x, y2: at.y, side: u.side, fx: 1, r: t.splash, id: u.id });
       } else fireInstant(w, u, target, moved, dmg, false);
     }
   } else {
@@ -595,6 +685,15 @@ function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
     if (second && u.cooldown2 <= 0) { u.cooldown2 = t.coax.cooldown; fireInstant(w, u, second, moved, dmg, true); }
   }
   if (!t.turret) u.aim = u.facing;
+}
+
+/** After a shot: the next one of the burst `gap` s later, or the reload, timed from the burst's first shot (EaW). */
+function reload(u: Unit, t: UnitType): void {
+  const b = t.burst;
+  if (!b) { u.cooldown = t.cooldown; return; }
+  u.burst = u.burst > 0 ? u.burst - 1 : b.n - 1;
+  // gaps exact (- a hair: 0.05 s ticks don't add up exactly, and a cooldown can end a tick late, once per shot)
+  u.cooldown = u.burst > 0 ? b.gap - 1e-9 : t.cooldown - (b.n - 1) * b.gap;
 }
 
 /** Turns the gun (turret, or the hull of a unit standing still) towards a point. True once it is close enough to fire. */
@@ -618,7 +717,7 @@ function aimPoint(w: World, u: Unit, e: Unit, moving: boolean): Vec & { hit: boo
 
 function fireInstant(w: World, u: Unit, e: Unit, moving: boolean, dmg: Float64Array, coax: boolean): void {
   const at = aimPoint(w, u, e, moving);
-  w.shots.push({ x1: u.x, y1: u.y, x2: at.x, y2: at.y, side: u.side });
+  w.shots.push({ x1: u.x, y1: u.y, x2: at.x, y2: at.y, side: u.side, id: u.id });
   if (!at.hit) return;
   hurt(w, dmg, w.squads[u.squad], e, shotDamage(u.type, e.type, coax) / u.type.accuracy); // dps already counts the misses
 }
@@ -638,7 +737,7 @@ function pickTarget(w: World, u: Unit, s: Squad, coax = false): { target: Unit |
   let target: Unit | null = null, tooClose: Unit | null = null, best = -Infinity, closest = Infinity;
   const focusSquad = s.order.kind === 'attack' ? s.order.target : s.engage >= 0 ? w.units[s.engage].squad : -1;
   w.hash.query(u.x, u.y, t.range + 5, (e, d2) => {
-    if (e.side === u.side || !canHit(t, e.type) || !visible(w, u.side, e.x, e.y)) return;
+    if (e.side === u.side || !canHit(t, e.type) || !sees(w, u.side, e) || !lineOfFire(w, t, u, e)) return;
     const d = Math.sqrt(d2);
     if (d < t.minRange) { if (d < closest) { closest = d; tooClose = e; } return; }
     // hysteresis: a current target stays valid 2 m past range, or units flicker at the edge and never finish a wind-up
@@ -803,7 +902,8 @@ function updateProjectiles(w: World, dmg: Float64Array): void {
     w.shots.push({ x1: p.tx, y1: p.ty, x2: p.tx, y2: p.ty, side: p.side, fx: 2, r });
     w.hash.query(p.tx, p.ty, r, (e, d2) => {
       if (e.side === p.side || (shot ? e.type.cls === 'air' : !canHit(p.type, e.type))) return;
-      if (shot && e.type.cls === 'infantry') { // Halo Wars' ThrowUnits: ability blasts throw men off their feet
+      // Halo Wars' ThrowUnits: ability blasts throw men off their feet, and so do big shells landing close (60 % of the blast)
+      if (e.type.cls === 'infantry' && (shot || (p.type.throws && d2 < (r * 0.6) ** 2))) {
         const d = Math.sqrt(d2) || 1;
         e.down = RAM.downS; e.vx = ((e.x - p.tx) / d) * RAM.throwSpeed; e.vy = ((e.y - p.ty) / d) * RAM.throwSpeed;
       }
@@ -813,56 +913,79 @@ function updateProjectiles(w: World, dmg: Float64Array): void {
   });
 }
 
-/**
- * EaW-style capture: a side's infantry alone in a zone swings it towards that side (neutral -> owned takes half of ZONE_CAPTURE_S,
- * enemy -> owned the whole). Ground units of both sides present block it (air doesn't); otherwise it drifts back to its owner.
- * Returns true when a zone changed hands or infantry moved a capture along (watchdog progress).
- */
+/** Zones and pads change hands (see swing), turrets on pads go up. True on capture progress (watchdog). */
 function updateZones(w: World): boolean {
-  const rate = DT / ZONE_CAPTURE_S;
   let changed = false;
-  for (const z of w.zones) {
-    // only infantry captures (EaW); any ground unit present blocks the other side (aircraft overhead don't)
-    const here = [false, false], inf = [false, false];
-    w.hash.query(z.x, z.y, z.r, (u) => { if (u.alive && u.type.cls !== 'air') { here[u.side] = true; if (u.type.cls === 'infantry') inf[u.side] = true; } });
-    const before = z.owner;
-    const p0 = z.progress;
-    if (inf[0] && !here[1]) z.progress = Math.min(1, z.progress + rate);
-    else if (inf[1] && !here[0]) z.progress = Math.max(-1, z.progress - rate);
-    if (z.progress !== p0) changed = true; // capturing is progress (a full enemy -> own swing takes 2 x ZONE_CAPTURE_S)
-    else if (!(here[0] && here[1])) { // nobody capturing and not contested: drift back to the owner
-      const home = z.owner === 0 ? 1 : z.owner === 1 ? -1 : 0;
-      z.progress = z.progress < home ? Math.min(home, z.progress + rate) : Math.max(home, z.progress - rate);
+  for (const [i, z] of w.zones.entries()) changed = swing(w, z, `zone ${i}`) || changed;
+  for (const [i, p] of w.pads.entries()) {
+    const gun = p.gun >= 0 && w.units[p.gun].alive ? w.units[p.gun] : null;
+    // a turret has to go before its pad can be taken; an emplacement (capturable) is taken with its pad
+    if ((!gun || p.capturable) && swing(w, p, `pad ${i}`)) {
+      changed = true;
+      if (gun && p.owner >= 0 && gun.side !== p.owner) gun.side = w.squads[gun.squad].side = p.owner as Side;
     }
-    if (z.progress >= 1) z.owner = 0;
-    else if (z.progress <= -1) z.owner = 1;
-    else if ((z.owner === 0 && z.progress <= 0) || (z.owner === 1 && z.progress >= 0)) z.owner = -1;
-    if (z.owner !== before) { changed = true; w.log.push(`t=${(w.tick / TICK_HZ).toFixed(1)}s zone ${w.zones.indexOf(z)} -> ${z.owner < 0 ? 'neutral' : 'side ' + z.owner}`); }
+    if (p.kind === 'repair' && p.owner >= 0) {
+      w.hash.query(p.x, p.y, SITES.repair.r, (u) => { if (u.alive && u.side === p.owner && u.type.role !== 'building') u.hp = Math.min(u.type.hp, u.hp + u.type.hp * SITES.repair.rate * DT); });
+    }
+    if (p.build && --p.build.t <= 0) { // up: only if the pad is still the builder's; otherwise the money is gone
+      const b = p.build, type = UNIT_BY_ID.get(b.type)!, old = gun?.side === b.side ? gun : null;
+      p.build = null;
+      if (p.owner !== b.side) continue;
+      if (old) { old.hp = (old.hp / old.type.hp) * type.hp; old.type = w.squads[old.squad].type = type; } // switched: keeps its damage
+      else p.gun = addBuilding(w, b.side, b.type, p).id;
+    }
   }
   return changed;
 }
 
+/** Capture (zones and pads alike, EaW): a side's infantry alone in the circle swings it towards that side (neutral -> owned takes
+ * half of ZONE_CAPTURE_S, enemy -> owned the whole); ground units of both sides block it (air doesn't); otherwise it drifts back
+ * to its owner. True when it changed hands or infantry moved a capture along (watchdog progress). */
+function swing(w: World, z: { x: number; y: number; r: number; owner: Side | -1; progress: number }, label: string): boolean {
+  const rate = DT / ZONE_CAPTURE_S;
+  let changed = false;
+  const here = [false, false], inf = [false, false];
+  w.hash.query(z.x, z.y, z.r, (u) => { if (u.alive && u.type.cls !== 'air' && u.type.role !== 'building') { here[u.side] = true; if (u.type.cls === 'infantry') inf[u.side] = true; } });
+  const before = z.owner;
+  const p0 = z.progress;
+  if (inf[0] && !here[1]) z.progress = Math.min(1, z.progress + rate);
+  else if (inf[1] && !here[0]) z.progress = Math.max(-1, z.progress - rate);
+  if (z.progress !== p0) changed = true; // capturing is progress (a full enemy -> own swing takes 2 x ZONE_CAPTURE_S)
+  else if (!(here[0] && here[1])) { // nobody capturing and not contested: drift back to the owner
+    const home = z.owner === 0 ? 1 : z.owner === 1 ? -1 : 0;
+    z.progress = z.progress < home ? Math.min(home, z.progress + rate) : Math.max(home, z.progress - rate);
+  }
+  if (z.progress >= 1) z.owner = 0;
+  else if (z.progress <= -1) z.owner = 1;
+  else if ((z.owner === 0 && z.progress <= 0) || (z.owner === 1 && z.progress >= 0)) z.owner = -1;
+  if (z.owner !== before) { changed = true; w.log.push(`t=${(w.tick / TICK_HZ).toFixed(1)}s ${label} -> ${z.owner < 0 ? 'neutral' : 'side ' + z.owner}`); }
+  return changed;
+}
+
+const MAX_SIGHT = Math.max(ZONE_SIGHT, ...[...UNIT_TYPES, ...COVERED.values()].map((t) => t.sight));
 function updateFog(w: World): void {
-  const m = w.map;
-  w.fog[0].fill(0);
-  w.fog[1].fill(0);
-  const reveal = (f: Uint8Array, x: number, y: number, r: number) => {
-    const rc = Math.ceil(r / m.cell), c0 = Math.floor(x / m.cell), r0 = Math.floor(y / m.cell);
+  const m = w.map, R = Math.ceil(MAX_SIGHT / m.cell), n = 2 * R + 1;
+  for (const f of [...w.fog, ...w.sky]) f.fill(0);
+  const reveal = (side: Side, x: number, y: number, r: number, air = false) => {
+    const rc = Math.ceil(r / m.cell), from = cellIndex(m, x, y), c0 = from % m.cols, r0 = (from - c0) / m.cols, open = sightField(m, from, R);
     for (let row = Math.max(0, r0 - rc); row <= Math.min(m.rows - 1, r0 + rc); row++) {
       for (let c = Math.max(0, c0 - rc); c <= Math.min(m.cols - 1, c0 + rc); c++) {
-        if (((c + 0.5) * m.cell - x) ** 2 + ((row + 0.5) * m.cell - y) ** 2 <= r * r) f[row * m.cols + c] = 1;
+        if (((c + 0.5) * m.cell - x) ** 2 + ((row + 0.5) * m.cell - y) ** 2 > r * r) continue;
+        w.sky[side][row * m.cols + c] = 1;
+        if (air || open[(row - r0 + R) * n + c - c0 + R]) w.fog[side][row * m.cols + c] = 1;
       }
     }
   };
-  for (const u of w.units) if (u.alive) reveal(w.fog[u.side], u.x, u.y, u.type.sight);
+  for (const u of w.units) if (u.alive) reveal(u.side, u.x, u.y, u.type.sight, u.type.cls === 'air');
   // mop-up: a side down to under LAST_STAND of all its squads, with nothing left to bring down, shows on the enemy's map.
   // Two leftover artillery squads walked past each other in the fog and the match never ended (~1 % of open-map matches)
   for (const sd of [0, 1] as Side[]) {
-    const all = w.squads.filter((s) => s.side === sd), left = all.filter((s) => s.alive);
+    const all = w.squads.filter((s) => s.side === sd && s.type.role !== 'building'), left = all.filter((s) => s.alive);
     if (w.sandbox || left.length >= all.length * LAST_STAND || canDeploy(w, sd)) continue;
-    for (const s of left) for (const u of s.units) if (u.alive) w.fog[1 - sd][cellIndex(m, u.x, u.y)] = 1;
+    for (const s of left) for (const u of s.units) if (u.alive) (u.type.cls === 'air' ? w.sky : w.fog)[1 - sd][cellIndex(m, u.x, u.y)] = 1;
   }
-  for (const z of w.zones) if (z.owner !== -1) reveal(w.fog[z.owner], z.x, z.y, ZONE_SIGHT); // a held zone is an outpost: it keeps watch
+  for (const z of w.zones) if (z.owner !== -1) reveal(z.owner, z.x, z.y, ZONE_SIGHT); // a held zone is an outpost: it keeps watch
+  for (const p of w.pads) if (p.owner !== -1) p.kind === 'sensor' ? reveal(p.owner, p.x, p.y, SITES.sensor.r, true) : reveal(p.owner, p.x, p.y, PAD.sight);
 }
 
 /**

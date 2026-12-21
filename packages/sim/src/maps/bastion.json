@@ -1,0 +1,37 @@
+{
+  "name": "Bastion",
+  "mirror": true,
+  "width": 480,
+  "height": 400,
+  "spawns": [{"x": 40, "y": 200}],
+  "terrain": [
+    {"type": "rock", "name": "fortress", "rect": [208, 160, 240, 240]},
+    {"type": "rock", "name": "fortress", "rect": [200, 176, 208, 224]},
+    {"type": "rock", "name": "fortress", "rect": [220, 144, 240, 160]},
+    {"type": "rock", "name": "fortress", "rect": [220, 240, 240, 256]},
+    {"type": "water", "name": "river", "rect": [0, 312, 64, 324]},
+    {"type": "water", "name": "river, between the fords", "rect": [88, 312, 152, 324]},
+    {"type": "water", "name": "river", "rect": [176, 312, 240, 324]},
+    {"type": "rock", "name": "rock", "rect": [80, 80, 108, 100]},
+    {"type": "rock", "name": "rock", "rect": [144, 24, 164, 60]},
+    {"type": "rock", "name": "rock", "rect": [144, 112, 160, 136]},
+    {"type": "rock", "name": "rock", "rect": [112, 160, 128, 204]},
+    {"type": "rock", "name": "rock", "rect": [32, 120, 52, 140]},
+    {"type": "rock", "name": "south lane rock", "rect": [144, 256, 160, 276]},
+    {"type": "rock", "name": "deep south rock", "rect": [120, 344, 136, 372]}
+  ],
+  "zones": [
+    {"name": "home", "x": 40, "y": 200, "r": 22, "home": 0},
+    {"name": "north expansion", "x": 90, "y": 60, "r": 18},
+    {"name": "deep south, across the river", "x": 100, "y": 345, "r": 18},
+    {"name": "forward north, beside the fortress", "x": 176, "y": 100, "r": 18},
+    {"name": "forward south lane", "x": 180, "y": 290, "r": 18}
+  ],
+  "cover": [
+    {"x": 66, "y": 200},
+    {"x": 112, "y": 66},
+    {"x": 112, "y": 332},
+    {"x": 196, "y": 90},
+    {"x": 198, "y": 282}
+  ]
+}

@@ -1,12 +1,12 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { DIFFICULTY, Recorder, TICK_HZ, createMatch, encodeInit, encodeSnap, reportText, spawnSquad, tickMatch, type BattleReport, type ClientMsg, type Command, type InitMsg, type Match, type Shot, type Side } from '@rts/sim';
+import { DIFFICULTY, Recorder, findMap, TICK_HZ, createMatch, encodeInit, encodeSnap, reportText, spawnSquad, tickMatch, type BattleReport, type ClientMsg, type Command, type InitMsg, type Match, type Shot, type Side } from '@rts/sim';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const SPEEDS = [0.25, 0.5, 1, 2, 4, 8, 16];
 const LEVELS = ['easy', 'normal', 'hard'] as const;
-const MAP = process.env.MAP ?? 'bastion'; // MAP=open|large|choke|lanes too
+let map = process.env.MAP ?? 'bastion'; // starting map: any name in packages/sim/src/maps; clients can switch it
 const REPORTS = join(import.meta.dirname, '../../../reports'); // battle reports: <repo>/reports/<id>.json
 const VERDICTS = ['fair', 'cheesy', 'dumb'];
 
@@ -26,10 +26,10 @@ const controller = (side: Side) => [...role].find(([, s]) => s === side)?.[0];
 const players = (): [string, string] => [0, 1].map((sd) => (controller(sd as Side) ? 'human' : levels[sd])) as [string, string];
 
 function start(seed: number): void {
-  match = createMatch({ seed, map: MAP, bots: [DIFFICULTY[levels[0]], DIFFICULTY[levels[1]]], sandbox });
+  match = createMatch({ seed, map, bots: [DIFFICULTY[levels[0]], DIFFICULTY[levels[1]]], sandbox });
   if (!sandbox) match.human = [!!controller(0), !!controller(1)]; // whoever holds a side keeps it across matches
   init = encodeInit(match.world, players());
-  rec = sandbox ? null : new Recorder(match, MAP, players());
+  rec = sandbox ? null : new Recorder(match, map, players());
   shots = []; acc = 0; endedAt = 0; stallLogged = false; queued = [];
   console.log(`match start seed=${seed} ${sandbox ? 'SANDBOX' : `players=${players().join(' vs ')}`}`);
   for (const ws of role.keys()) send(ws, init);
@@ -61,8 +61,10 @@ wss.on('connection', (ws) => {
     try { m = JSON.parse(String(raw)); } catch { return; }
     if (m?.t === 'speed' && SPEEDS.includes(m.v)) speed = m.v;
     else if (m?.t === 'pause' && typeof m.v === 'boolean') paused = m.v;
-    else if (m?.t === 'restart') start(Number.isInteger(m.seed) && m.seed! >= 0 ? m.seed! : match.world.seed);
-    else if (m?.t === 'join' && (m.side === 0 || m.side === 1 || m.side === -1)) {
+    else if (m?.t === 'restart') {
+      if (typeof m.map === 'string' && findMap(m.map)) map = m.map; // a listed map, or planet:<seed> / stronghold:<seed>
+      start(Number.isInteger(m.seed) && m.seed! >= 0 ? m.seed! : match.world.seed);
+    } else if (m?.t === 'join' && (m.side === 0 || m.side === 1 || m.side === -1)) {
       if (m.side !== -1) { const prev = controller(m.side); if (prev && prev !== ws) role.set(prev, -1); } // one human per side
       role.set(ws, m.side);
       announce();
@@ -107,7 +109,7 @@ setInterval(() => {
     if (rec) {
       const report = rec.finish();
       report.players = players(); // whoever held each side at the end
-      const id = `${MAP}-${w.seed}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
+      const id = `${map}-${w.seed}-${new Date().toISOString().replace(/[:.]/g, '-')}`;
       last = { id, report };
       saveReport(id, report);
       for (const ws of role.keys()) send(ws, { t: 'report', id, text: reportText(report) });

@@ -1,0 +1,22 @@
+{
+  "name": "Chokepoints",
+  "mirror": true,
+  "width": 320,
+  "height": 200,
+  "spawns": [{"x": 36, "y": 100}],
+  "terrain": [
+    {"type": "rock", "name": "wall", "rect": [144, 0, 160, 32]},
+    {"type": "rock", "name": "wall, between the gaps", "rect": [144, 52, 160, 148]},
+    {"type": "rock", "name": "wall", "rect": [144, 168, 160, 200]},
+    {"type": "rock", "rect": [80, 88, 92, 112]},
+    {"type": "rock", "rect": [48, 24, 60, 40]},
+    {"type": "rock", "rect": [48, 160, 60, 176]}
+  ],
+  "zones": [],
+  "cover": [
+    {"x": 134, "y": 42},
+    {"x": 134, "y": 158},
+    {"x": 106, "y": 70},
+    {"x": 106, "y": 130}
+  ]
+}

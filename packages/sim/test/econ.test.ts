@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { DIFFICULTY, DROP_SHIP, LAND_S, POP, TICK_HZ, ZONE_CAPTURE_S, createWorld, mirroredMap, step, type ArmySpec, type Arrival, type World } from '../src/index.ts';
+import { DIFFICULTY, DROP_SHIP, LAND_S, POP, TICK_HZ, ZONE_CAPTURE_S, createWorld, loadMap, step, type ArmySpec, type Arrival, type World } from '../src/index.ts';
 
 // 240x160 test field: side 0 home at x 30, side 1 home at x 210, one neutral zone pair at x 100 / 140
-const map = () => mirroredMap('t', 'test', 60, 40, 4, [], { x: 30, y: 80 }, [{ x: 30, y: 80, r: 20, home: 0 }, { x: 100, y: 80, r: 15 }]);
+const map = () => loadMap('t', { name: 'test', mirror: true, width: 240, height: 160, terrain: [], spawns: [{ x: 30, y: 80 }], zones: [{ x: 30, y: 80, r: 20, home: 0 }, { x: 100, y: 80, r: 15 }], cover: [] });
 const world = (a: string, b: string): World => createWorld({ map: map(), seed: 1, jitter: 0, armies: [[{ type: a, squads: 1 }], [{ type: b, squads: 1 }]] });
 const run = (w: World, seconds: number) => { for (let i = 0; i < seconds * TICK_HZ; i++) step(w); };
 const moveTo = (w: World, side: 0 | 1, x: number, y: number) => step(w, [{ side, squads: w.squads.filter((s) => s.side === side).map((s) => s.id), kind: 'move', x, y }]);

@@ -42,6 +42,43 @@ export function clearLine(m: MapDef, ax: number, ay: number, bx: number, by: num
   return true;
 }
 
+/**
+ * Can you see from one cell to another? Rock between them blocks it (water doesn't); the two end cells themselves never do (a rock face is
+ * seen). Whole numbers only, and a line exactly through a corner passes unless both cells beside it are rock: so it's the same
+ * from both ends and in a mirror, and nobody can shoot someone who can't shoot back.
+ * shortcut: whole cells (4 m), not the exact spot of a man at a corner; trace metres if corners ever look wrong.
+ */
+export function sightLine(m: MapDef, from: number, to: number): boolean {
+  let c = from % m.cols, r = (from - c) / m.cols;
+  const c1 = to % m.cols, dx = Math.abs(c1 - c), dy = Math.abs((to - c1) / m.cols - r), sx = c1 > c ? 1 : -1, sy = to > from ? 1 : -1;
+  for (let i = 0, j = 0; i < dx || j < dy;) {
+    const side = (1 + 2 * i) * dy - (1 + 2 * j) * dx; // which cell edge the line crosses next
+    if (side === 0) {
+      if (m.blocked[r * m.cols + c + sx] === 1 && m.blocked[(r + sy) * m.cols + c] === 1) return false;
+      c += sx; r += sy; i++; j++;
+    } else if (side < 0) { c += sx; i++; } else { r += sy; j++; }
+    if ((i < dx || j < dy) && m.blocked[r * m.cols + c] === 1) return false;
+  }
+  return true;
+}
+
+const seenFrom = new WeakMap<MapDef, Map<number, Uint8Array>>();
+/** Every cell within `rc` cells of `from`, 1 = in sight, as a (2 rc + 1) square. Kept per map: terrain never changes. */
+export function sightField(m: MapDef, from: number, rc: number): Uint8Array {
+  let fields = seenFrom.get(m);
+  if (!fields) seenFrom.set(m, (fields = new Map()));
+  let f = fields.get(from);
+  if (!f) {
+    const n = 2 * rc + 1, c0 = from % m.cols, r0 = (from - c0) / m.cols;
+    f = new Uint8Array(n * n);
+    for (let r = Math.max(0, r0 - rc); r <= Math.min(m.rows - 1, r0 + rc); r++) {
+      for (let c = Math.max(0, c0 - rc); c <= Math.min(m.cols - 1, c0 + rc); c++) if (sightLine(m, from, r * m.cols + c)) f[(r - r0 + rc) * n + c - c0 + rc] = 1;
+    }
+    fields.set(from, f);
+  }
+  return f;
+}
+
 function dijkstra(m: MapDef, goal: number, stopAt = -1): { dir: Int8Array; dist: Int32Array } {
   const n = m.cols * m.rows;
   const dist = new Int32Array(n).fill(0x7fffffff);

@@ -57,7 +57,7 @@ export function safePath(m: MapDef, grid: Float32Array, from: Vec, to: Vec, o: {
     }
     return top[2];
   };
-  const blocked = (i: number) => !o.air && m.blocked[i] === 1;
+  const blocked = (i: number) => !o.air && m.blocked[i] !== 0;
   cost[start] = 0;
   push(h(start), start);
   while (heap.length) {

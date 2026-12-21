@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { COVER, DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, RAM, VET, dropEntry, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SnapMsg, type UnitType } from '@rts/sim';
+import { COVER, DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, MAPS, PAD, RAM, TURRETS, VET, dropEntry, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SnapMsg, type UnitType } from '@rts/sim';
+import { acknowledge, playCues, setVolume, unlock, type Cue, type Sound } from './audio.ts';
 
 // Sim coordinates are (x, y) metres on the ground; three.js uses x right, y up, z = sim y.
 const SIDE_COLOR = [new THREE.Color('#4ea1ff'), new THREE.Color('#ff6a5c')];
@@ -41,6 +42,11 @@ function loadModel(name: string): void {
 }
 /** A fresh object for a unit type: the model if loaded, else a simple shape. Sized so its longest side ~ 2.5 x radius. */
 function makeBody(t: UnitType): THREE.Object3D {
+  if (t.role === 'building') { // shortcut: a plain block per building until they have models
+    const h = t.id === 'hq' ? 9 : 5, block = new THREE.Mesh(new THREE.BoxGeometry(t.radius * 1.9, h, t.radius * 1.9), new THREE.MeshStandardMaterial({ color: '#9a9484', roughness: 0.9 }));
+    block.position.y = h / 2;
+    return block;
+  }
   const size = Math.max(t.radius * 2.5, 1.5);
   const tpl = templates.get(t.model);
   if (tpl) {
@@ -76,31 +82,37 @@ function makeBody(t: UnitType): THREE.Object3D {
 }
 
 // ---------- per-map scene ----------
-interface UnitObj { root: THREE.Group; body: THREE.Object3D; ring: THREE.Mesh; type: UnitType; placeholder: boolean; side: number; squad: number; seen?: boolean }
+interface UnitObj { root: THREE.Group; body: THREE.Object3D; ring: THREE.Mesh; type: UnitType; placeholder: boolean; side: number; squad: number; seen?: boolean; smoke?: number }
 const WRECK_S = 4; // s a dead unit stays before it's gone
 const wrecks = new Set<UnitObj & { t0: number; puff: number }>();
 const units = new Map<number, UnitObj>();
 const ringGeo = new THREE.RingGeometry(0.8, 1, 24).rotateX(-Math.PI / 2);
-let zoneArcs: THREE.Mesh[] = [], zoneDiscs: THREE.Mesh[] = [], coverDiscs: THREE.Mesh[] = [];
+let zoneArcs: THREE.Mesh[] = [], zoneDiscs: THREE.Mesh[] = [], coverDiscs: THREE.Mesh[] = [], padRings: THREE.Mesh[] = [];
+let padSel = -1; // the own pad whose build buttons show
 let fogTex: THREE.DataTexture | null = null, fogMesh: THREE.Mesh | null = null;
 let shotLines: THREE.LineSegments, projMesh: THREE.InstancedMesh;
+
+/** Ground and rock colours per theme (gen.ts THEMES); hand-made maps have none and look temperate. */
+const LOOK: Record<string, [string, string]> = { temperate: ['#3b4a32', '#6b6e73'], snow: ['#c9d0d8', '#7d848c'], desert: ['#c4ab7a', '#7a5640'], jungle: ['#1f3b1c', '#47523f'] };
 
 function buildMap(m: InitMsg['map']): void {
   scene.remove(world);
   world = new THREE.Group();
   scene.add(world);
   units.clear(); wrecks.clear(); barLag.clear();
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(m.width, m.height).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: '#3b4a32', roughness: 1 }));
+  const [groundColor, rockColor] = LOOK[m.theme ?? ''] ?? LOOK.temperate;
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(m.width, m.height).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: groundColor, roughness: 1 }));
   ground.position.set(m.width / 2, 0, m.height / 2);
   world.add(ground);
 
-  const blocked = m.blocked.reduce((n, b) => n + b, 0);
-  const walls = new THREE.InstancedMesh(new THREE.BoxGeometry(m.cell, WALL_H, m.cell), new THREE.MeshStandardMaterial({ color: '#6b6e73', roughness: 0.9 }), Math.max(blocked, 1));
   const mtx = new THREE.Matrix4();
-  let k = 0;
-  m.blocked.forEach((b, i) => { if (b) walls.setMatrixAt(k++, mtx.makeTranslation(((i % m.cols) + 0.5) * m.cell, WALL_H / 2, (Math.floor(i / m.cols) + 0.5) * m.cell)); });
-  walls.count = k;
-  world.add(walls);
+  for (const [kind, h, color] of [[1, WALL_H, rockColor], [2, 0.1, '#24506e']] as const) { // rock, water
+    const cells = m.blocked.flatMap((b, i) => (b === kind ? [i] : []));
+    const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(m.cell, h, m.cell), new THREE.MeshStandardMaterial({ color, roughness: kind === 2 ? 0.2 : 0.9 }), Math.max(cells.length, 1));
+    mesh.count = cells.length;
+    cells.forEach((i, k) => mesh.setMatrixAt(k, mtx.makeTranslation(((i % m.cols) + 0.5) * m.cell, h / 2, (Math.floor(i / m.cols) + 0.5) * m.cell)));
+    world.add(mesh);
+  }
 
   // cover spots: a ring of sandbags with gaps, and a disc in the colour of whoever holds it
   const bags = new THREE.InstancedMesh(new THREE.BoxGeometry(0.9, 1, 2.2), new THREE.MeshStandardMaterial({ color: '#b09a6a', roughness: 1 }), Math.max(m.cover.length * 8, 1));
@@ -123,6 +135,23 @@ function buildMap(m: InitMsg['map']): void {
     world.add(d);
     return d;
   });
+  // turret pads: a plate, and a ring around its capture circle in the colour of whoever holds it
+  padRings = m.pads.map((p) => {
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(PAD.half * 2, 0.4, PAD.half * 2), new THREE.MeshStandardMaterial({ color: '#6d7480', roughness: 0.8 }));
+    plate.position.set(p.x, 0.2, p.y);
+    world.add(plate);
+    if (p.kind) { // a neutral building: shortcut: plain block (sensor a mast, repair a low shed), until there are models
+      const [wd, h] = p.kind === 'sensor' ? [1.2, 8] : [4, 2.5];
+      const b = new THREE.Mesh(new THREE.BoxGeometry(wd, h, wd), new THREE.MeshStandardMaterial({ color: '#9aa3ad', roughness: 0.7 }));
+      b.position.set(p.x, 0.4 + h / 2, p.y);
+      world.add(b);
+    }
+    const ring = new THREE.Mesh(new THREE.RingGeometry(PAD.r - 0.5, PAD.r, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.6, depthWrite: false }));
+    ring.position.set(p.x, 0.08, p.y);
+    world.add(ring);
+    return ring;
+  });
+  padSel = -1;
   zoneArcs = m.zones.map((z) => {
     const a = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide }));
     a.position.set(z.x, 0.1, z.y);
@@ -166,6 +195,9 @@ function connect(): void {
     if (msg.t === 'init') {
       init = msg; prev = cur = null;
       $('seed').textContent = `${msg.map.name} · seed ${msg.seed}`;
+      const pickMap = $('map') as HTMLSelectElement;
+      if (![...pickMap.options].some((o) => o.value === msg.map.id)) pickMap.add(new Option(`${msg.map.name} (${msg.map.id})`, msg.map.id), pickMap.options.length - 3);
+      pickMap.value = msg.map.id;
       for (const t of msg.types) loadModel(t.model);
       buildMap(msg.map);
     } else if (msg.t === 'role') onRole(msg.side, msg.players, msg.sandbox);
@@ -200,6 +232,11 @@ for (const s of SPEEDS) {
   $('speeds').append(b);
 }
 $('pause').onclick = () => send({ t: 'pause', v: !cur?.paused });
+($('map') as HTMLSelectElement).append(...Object.keys(MAPS).map((id) => new Option(id, id)), new Option('new planet', 'planet'), new Option('new stronghold', 'stronghold'), new Option('new skirmish', 'skirmish'));
+$('map').onchange = (e) => { // the two "new" entries roll a planet seed: the same seed is always the same map
+  const v = (e.target as HTMLSelectElement).value;
+  send({ t: 'restart', seed: init?.seed, map: ['planet', 'stronghold', 'skirmish'].includes(v) ? `${v}:${Math.floor(Math.random() * 1e6)}` : v });
+};
 $('restart').onclick = () => send({ t: 'restart', seed: init?.seed });
 $('next').onclick = () => send({ t: 'restart', seed: (init?.seed ?? 0) + 1 });
 const setFog = (f: number) => { fogSide = f; for (const b of document.querySelectorAll<HTMLElement>('[data-fog]')) b.classList.toggle('on', Number(b.dataset.fog) === f); };
@@ -234,6 +271,7 @@ function onSnap(m: SnapMsg): void {
     const it = m.intents[side], [pop, cap] = m.econ[side] ?? [0, 0];
     $(`side${side}`).innerHTML = `<b>Side ${side}</b> · ${m.units.filter((u) => u[2] === side).length} units` +
       (init.map.zones.length ? ` · ${m.zones.filter((z) => z[0] === side).length} zones<br>pop ${pop < 0 ? '?' : pop}/${cap}` : '') +
+      ((m.econ[side]?.[2] ?? -1) >= 0 && !sandbox ? ` · budget ${m.econ[side][2]}` : '') +
       (it ? `<br>goal <b>${it.goal}</b> · ratio ${Number.isFinite(it.ratio) ? it.ratio.toFixed(2) : '∞'}` : '');
   }
   // units: add new, drop dead
@@ -244,7 +282,7 @@ function onSnap(m: SnapMsg): void {
     const type = init.types[u[1]], root = new THREE.Group(), body = makeBody(type);
     root.add(body);
     const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: SIDE_COLOR[u[2]], transparent: true }));
-    ring.scale.setScalar(Math.max(type.radius * 1.6, 1.2));
+    ring.scale.setScalar(type.role === 'building' ? type.radius * 1.15 : Math.max(type.radius * 1.6, 1.2));
     ring.position.y = type.cls === 'air' ? -AIR_H + 0.15 : 0.15; // stays on the ground under aircraft
     root.add(ring);
     world.add(root);
@@ -262,6 +300,7 @@ function onSnap(m: SnapMsg): void {
     mat.color = s ? SIDE_COLOR[s[1]] : WHITE;
     mat.opacity = s ? 0.4 : 0.12;
   });
+  m.pads.forEach(([owner], i) => { (padRings[i].material as THREE.MeshBasicMaterial).color = owner < 0 ? new THREE.Color('#ffffff') : SIDE_COLOR[owner]; });
   // zones
   m.zones.forEach(([owner, progress], i) => {
     (zoneDiscs[i].material as THREE.MeshBasicMaterial).color = owner < 0 ? new THREE.Color('#ffffff') : SIDE_COLOR[owner];
@@ -287,6 +326,8 @@ function onSnap(m: SnapMsg): void {
   const pos: number[] = [], col: number[] = [];
   for (const s of m.shots) {
     const c = SIDE_COLOR[s[4]];
+    if (s[5] === 2) boom(s[2], s[3], s[6] > 3 ? 'blast' : 'hit', s[6]);
+    else if (s[5] !== 3) hear(s[0], s[1], gunOf(units.get(s[7])?.type.id, s[5] === 1));
     if (s[5] === 3) continue; // a death: see wreck()
     if (s[5] === 2) { flash(s[2], s[3], Math.max(s[6], 1.5), '#ff9a3c', 450, 1); continue; } // shell lands: blast the size of its splash
     flash(s[0], s[1], s[5] === 1 ? 1 + s[6] * 0.35 : 0.6, s[5] === 1 ? '#fff1b0' : '#ffe9a0', s[5] === 1 ? 160 : 90, s[5] === 1 ? 2.2 : 1.5); // muzzle flash
@@ -294,6 +335,8 @@ function onSnap(m: SnapMsg): void {
     pos.push(s[0], 1.5, s[1], s[2], 1.5, s[3]);
     col.push(c.r, c.g, c.b, 1, 1, 0.8);
   }
+  playCues(cues); // deaths above added theirs too
+  cues = [];
   shotLines.geometry.dispose();
   shotLines.geometry = new THREE.BufferGeometry();
   shotLines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -345,7 +388,8 @@ function frame(): void {
   if (init && cur) {
     const a = Math.min(1, (performance.now() - curAt) / 50);
     const prevPos = new Map(prev?.units.map((u) => [u[0], u]) ?? []);
-    const fog = fogSide >= 0 ? unpackBits(cur.fog[fogSide], init.map.cols * init.map.rows) : null;
+    const fog = fogSide >= 0 && mySide < 0 ? // a player is only sent what that side sees
+      unpackBits(cur.fog[fogSide], init.map.cols * init.map.rows) : null;
     const m = init.map;
     const deployOf = new Map(cur.squads.map((s) => [s[0], DEPLOY_STATES[s[9]] ?? 'mobile']));
     for (const u of cur.units) {
@@ -375,12 +419,23 @@ function frame(): void {
       }
       // a side's view hides enemies it can't see
       o.root.visible = !fog || u[2] === fogSide || fog[Math.min(m.rows - 1, Math.floor(y / m.cell)) * m.cols + Math.min(m.cols - 1, Math.floor(x / m.cell))] === 1;
+      // damage you can see (EaW): vehicles, aircraft and buildings smoke below 2/3 health and burn below 1/3
+      if (o.type.cls !== 'infantry' && u[5] < 0.66 && o.root.visible && performance.now() > (o.smoke ?? 0)) {
+        const burning = u[5] < 0.33, r = o.type.radius;
+        o.smoke = performance.now() + (burning ? 110 : 280);
+        flash(x + (Math.random() - 0.5) * r, y + (Math.random() - 0.5) * r, r * (burning ? 0.4 : 0.3), burning && Math.random() < 0.5 ? '#ff9a3c' : '#3a3a3a', 1000, o.root.position.y + r + Math.random() * 1.5);
+      }
       // a unit created before its model finished loading gets the model as soon as it's there
       if (o.placeholder && templates.has(o.type.model)) { o.root.remove(o.body); o.body = makeBody(o.type); o.root.add(o.body); o.placeholder = false; }
     }
   }
+  // shake: only for the drawing, so the controls never drift
+  shake = Math.max(0, shake - dt * 1.6);
+  const at = camera.position.clone(), k = shake * shake * 2.5;
+  camera.position.x += (Math.random() - 0.5) * k; camera.position.y += (Math.random() - 0.5) * k; camera.position.z += (Math.random() - 0.5) * k;
   renderer.render(scene, camera);
   drawBars(dt);
+  camera.position.copy(at);
 }
 
 // ---------- health bars: one per squad, floating over it (Halo Wars' HPBar: per squad, green, red below 38 %) ----------
@@ -488,7 +543,7 @@ function buildSpawnBar(): void {
     b.onclick = () => { spawnSide = sd; buildSpawnBar(); };
     bar.append(b);
   }
-  for (const t of init?.types ?? []) {
+  for (const t of init?.types.filter((t) => t.role !== 'building') ?? []) {
     const b = document.createElement('button');
     b.textContent = t.name;
     b.classList.toggle('on', spawnType === t.id);
@@ -502,6 +557,8 @@ for (const sel of document.querySelectorAll<HTMLSelectElement>('[data-diff]')) s
 function command(c: Omit<Command, 'side'>, side = mySide): void {
   if (!controllable(side) || side < 0) return;
   send({ t: 'command', cmd: { ...c, side: side as 0 | 1 } });
+  const lead = cur?.squads.find((s) => s[0] === c.squads[0]);
+  if (lead) acknowledge(c.kind === 'attack' || c.kind === 'attackMove' || c.kind === 'ability', init!.types[lead[8]].cls !== 'infantry');
 }
 /** The selection grouped by side (a sandbox selection can hold both). */
 function selectionBySide(): Map<number, number[]> {
@@ -509,6 +566,29 @@ function selectionBySide(): Map<number, number[]> {
   for (const s of cur?.squads ?? []) if (selected.has(s[0])) by.set(s[1], [...(by.get(s[1]) ?? []), s[0]]);
   return by;
 }
+// ---------- sound and shake ----------
+let cues: Cue[] = [], shake = 0;
+const calm = matchMedia('(prefers-reduced-motion: reduce)');
+/** Queue a sound at a point: quieter away from the camera, panned by where it is on screen. */
+function hear(x: number, y: number, name: Sound): void {
+  const p = new THREE.Vector3(x, 1, y), d = p.distanceTo(camera.position), right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  cues.push({ name, gain: 1 / (1 + (d / 90) ** 2), pan: 0.8 * p.sub(camera.position).dot(right) / d });
+}
+/** An explosion: heard, and felt when it's big and near the middle of the view. */
+function boom(x: number, y: number, name: Sound, r: number): void {
+  hear(x, y, name);
+  const view = camera.position.distanceTo(controls.target), off = Math.hypot(x - controls.target.x, y - controls.target.z);
+  if (r > 3 && !calm.matches) shake = Math.min(1, shake + (r / 12) * Math.max(0, 1 - off / view) * Math.min(1, 80 / view));
+}
+const GUN: Record<string, Sound> = { marine: 'rifle', rocket: 'rocket', warthog: 'mg', hornet: 'mg', scorpion: 'mg', wolverine: 'rocket', gun: 'mg', flak: 'rocket' }; // scorpion: its second gun, the cannon fires shells
+const gunOf = (id = 'marine', shell: boolean): Sound => (!shell ? GUN[id] ?? 'rifle' : id === 'marine' ? 'lob' : id === 'wolverine' ? 'rocket' : 'cannon');
+const vol = $('volume') as HTMLInputElement;
+vol.value = localStorage.getItem('volume') ?? '0.5';
+setVolume(Number(vol.value));
+vol.oninput = () => { setVolume(Number(vol.value)); localStorage.setItem('volume', vol.value); };
+vol.onchange = () => vol.blur(); // or it would keep the hotkeys
+addEventListener('pointerdown', unlock);
+addEventListener('keydown', unlock);
 // short-lived effects (muzzle flashes, shell blasts): grow and fade, then go
 const flashes = new Set<THREE.Mesh>();
 const flashGeo = new THREE.SphereGeometry(1, 10, 8);
@@ -533,6 +613,7 @@ function wreck(o: UnitObj): void {
     });
     flash(p.x, p.z, o.type.radius * 2.2, '#ff9a3c', 500, p.y + 1);
     flash(p.x, p.z, o.type.radius * 1.2, '#fff1b0', 220, p.y + 1.5);
+    boom(p.x, p.z, 'wreck', 6);
   }
   wrecks.add({ ...o, t0: performance.now(), puff: 0 });
 }
@@ -631,6 +712,8 @@ canvas.addEventListener('pointerdown', (e) => {
       placing = null; cargo.length = 0; setMode(''); refreshBar(true);
       return;
     }
+    const g0 = groundAt(e.clientX, e.clientY), pad = g0 ? init?.map.pads.findIndex((p) => Math.abs(p.x - g0.x) <= PAD.half + 1 && Math.abs(p.y - g0.y) <= PAD.half + 1) ?? -1 : -1;
+    if (pad >= 0 && cur?.pads[pad][0] === mySide && !sandbox && !init?.map.pads[pad].kind) { padSel = pad; refreshBar(true); return; } // own pad: its build buttons
     if (sandbox && spawnType) { // place a squad, stay armed for the next one
       const g = groundAt(e.clientX, e.clientY);
       if (g) { send({ t: 'spawn', side: spawnSide, typeId: spawnType, x: g.x, y: g.y }); ping(g.x, g.y, `#${SIDE_COLOR[spawnSide].getHexString()}`); }
@@ -676,13 +759,13 @@ addEventListener('pointerup', (e) => {
   box.style.display = 'none';
   if (!e.shiftKey) selected.clear();
   if (Math.abs(e.clientX - x0) + Math.abs(e.clientY - y0) < 6) { // a click: the squad under the cursor
-    const o = unitAt(e.clientX, e.clientY, (u) => controllable(u.side));
+    const o = unitAt(e.clientX, e.clientY, (u) => controllable(u.side) && u.type.role !== 'building'); // buildings take no orders
     if (o) selected.add(o.squad);
     return;
   }
   const [l, r, t, b] = [Math.min(x0, e.clientX), Math.max(x0, e.clientX), Math.min(y0, e.clientY), Math.max(y0, e.clientY)];
   for (const o of units.values()) {
-    if (!controllable(o.side)) continue;
+    if (!controllable(o.side) || o.type.role === 'building') continue;
     const [sx, sy] = toScreen(o.root.position);
     if (sx >= l && sx <= r && sy >= t && sy <= b) selected.add(o.squad);
   }
@@ -742,7 +825,8 @@ function refreshBar(force = false): void {
   if (!m || !init || !pool) return;
   const [pop, cap] = m.econ[mySide] ?? [0, 0], free = cap - pop, type = (id: string) => init!.types.find((t) => t.id === id)!;
   const cargoPop = cargo.reduce((a, id) => a + type(id).pop, 0);
-  const key = JSON.stringify([pool, free, cargoOpen, cargo]);
+  const pad = padSel >= 0 && m.pads[padSel][0] === mySide ? m.pads[padSel] : null, budget = m.econ[mySide]?.[2] ?? 0;
+  const key = JSON.stringify([pool, free, cargoOpen, cargo, pad, budget]);
   if (!force && key === barKey) return;
   barKey = key;
   const bar = $('buy');
@@ -752,6 +836,14 @@ function refreshBar(force = false): void {
     b.innerHTML = html; b.disabled = disabled; b.onclick = onclick;
     bar.append(b);
   };
+  if (pad) { // the chosen pad: build a turret, or switch the one there (the server checks pad, budget and kind)
+    const gun = pad[2] >= 0 ? cur?.units.find((u) => u[0] === pad[2]) : undefined, now = gun ? init.types[gun[1]].id : null;
+    bar.insertAdjacentHTML('beforeend', `<span class="muted" style="align-self:center">pad<br>${pad[3] >= 0 ? `up in ${Math.ceil(pad[3])} s` : `budget ${budget}`}</span>`);
+    for (const id of TURRETS) {
+      const t = type(id), cost = now ? PAD.change : PAD.cost;
+      button(`<b>${now ? 'To ' : ''}${t.name}</b><span class="muted">${cost}</span>`, pad[3] >= 0 || id === now || cost > budget, () => command({ squads: [], kind: 'build', target: padSel, typeId: id }));
+    }
+  }
   for (const [id, n] of Object.entries(pool.reserve)) if (n > 0) {
     const t = type(id);
     button(`<b>${t.name} ×${n}</b><span class="muted">pop ${t.pop}</span>`, t.pop > free, () => {

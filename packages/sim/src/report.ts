@@ -76,6 +76,7 @@ export class Recorder {
     // purchases: squads created after the start
     for (; this.seenSquads < w.squads.length; this.seenSquads++) {
       const s = w.squads[this.seenSquads];
+      if (s.from >= 0) continue; // a building's free garrison: nobody brought it
       this.deployed[s.side][s.type.id] = (this.deployed[s.side][s.type.id] ?? 0) + 1;
     }
     // deaths, bucketed per 10 s per side by value

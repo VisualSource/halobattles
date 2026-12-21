@@ -1,0 +1,20 @@
+{
+  "name": "Open Field",
+  "mirror": true,
+  "width": 240,
+  "height": 160,
+  "spawns": [{"x": 32, "y": 80}],
+  "terrain": [
+    {"type": "rock", "rect": [56, 24, 68, 40]},
+    {"type": "rock", "rect": [80, 108, 96, 124]},
+    {"type": "rock", "rect": [100, 60, 112, 72]},
+    {"type": "rock", "rect": [36, 120, 44, 136]}
+  ],
+  "zones": [],
+  "cover": [
+    {"x": 94, "y": 66},
+    {"x": 102, "y": 116},
+    {"x": 98, "y": 34},
+    {"x": 76, "y": 90}
+  ]
+}

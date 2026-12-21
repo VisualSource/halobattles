@@ -601,6 +601,113 @@ Squads get stronger as they do damage, at Halo Wars 2's strength. Yellow chevron
 - Bots don't know about levels: they neither save their veterans nor hunt the enemy's. Their strength estimate ignores them on both sides.
 - One of 240 choke matches stalled (seed 573): three units a side had walked past each other and were searching. Played on, it cleared after 8 s and ended at 279 s.
 
+### Rock blocks sight and fire (2026-12-19)
+
+Until now rock only stopped movement: units saw and shot straight through walls.
+
+- **Blocked:** what a ground unit or a held zone sees, and every straight shot between ground units, the Scorpion's shells and canister included.
+- **Water** stops walking only. Bastion's river used to be stored as rock.
+- **Not blocked:** artillery, grenades and the missile barrage arc over rock. Aircraft fly above the walls: they see over them, can be seen behind them, and shoot and are shot across them.
+- **Same from both ends.** `sightLine` (`flow.ts`) works on whole cells with whole numbers, so nobody can shoot someone who can't shoot back, and a mirrored map stays fair.
+- **No running round walls** at something only a friend can see: a squad picks a fight only with what it has a clear line to. An ordered attack does walk round.
+- **Not done:** a blast still reaches through a thin wall, and bots don't yet know that a wall protects them.
+
+### Sound and shake (2026-12-19, 3D viewer only)
+
+`packages/client-three/src/audio.ts`. Every sound is **made in code** (filtered noise plus a falling tone), as placeholders until there are recordings.
+
+- **What sounds:** each gun by type, shell launches, blasts (a tank shell's is smaller), vehicles and aircraft blowing up, and a two-tone radio reply to your own orders (rising for attacks, deeper for vehicles).
+- **The sim's only part:** shots carry the shooter's unit id, so the viewer knows which gun it was. A player's snapshot still leaves out shots they can't see.
+- **Where:** quieter with distance from the camera, panned by place on screen. At most the 3 loudest of each sound per snapshot and 64 at once.
+- **Shake:** blasts wider than 3 m shake the view, less when off-centre or zoomed out. Only the drawing moves, never the camera controls. Off when the system asks for reduced motion.
+- **Volume** slider in the panel, remembered. Browsers stay silent until the first click or key press.
+
+### Buildings (2026-12-20)
+
+Step 3 of [BATTLES.md](BATTLES.md). A map lists its buildings ([MAPS.md](MAPS.md)); Firebase's defender has all four.
+
+- **Units that never move.** A building is a one-unit squad of a type in `data.ts` `BUILDINGS` (role `building`, vehicle armour, no gun). So targeting, damage, health bars, fog and kill counts work for them unchanged. They take no orders, don't count toward population, the army or the mop-up reveal, don't hold or block zones, and can't be placed in the sandbox.
+- **Their ground is blocked** (map value 3): nobody walks there, but sight and shots pass over. The ground stays blocked after the building falls, so flow fields never change mid-battle.
+- **Headquarters:** a side that has one loses when it falls, and only then; losing its army doesn't end it. A side without one loses by elimination as before.
+- **Time limit:** a battle with a headquarters ends at 10 minutes (`TIME_LIMIT`). More zones wins; a tie goes to the side with the headquarters, a draw if both have one. Maps without one keep the old rules.
+- **Garrisons** (step 4, as in EaW: `Starting_Spawned_Units`, `Spawned_Squadron_Delay_Seconds` 25): the barracks keeps 2 marine squads out, the depot 1 Warthog. They come out at the start, from the side facing the enemy's spawn; each lost one is replaced 25 s later, until the building falls or its reserve runs out (barracks 4, depot 2). EaW's ground buildings never run out (`Reserve_Spawned_Units` -1; only some carriers' fighters have a count); ours do, so wiping out a garrison is worth something. They're free: outside the cap and the battle report's landings. The owner (bot or player) commands them like any squad.
+- **Not done:** Air pads come with aircraft garrisons. The 3D viewer draws plain blocks. (Bots and buildings: step 7, below.)
+- **First numbers** (Firebase, equal armies, bots, 60 matches): the attacker won 8 (7 by the headquarters, 1 on time), down from 24 % before. The defender won 45 by wiping out the attack and 7 on time. 7 matches were flagged as stalled on the way: a winning attacker that doesn't know where the headquarters is. Average 5 minutes.
+- **With garrisons** (same 60 matches): the attacker won 1 (on time); the defender won 57 by wiping out the attack and 2 on time; no stalls. Free defenders on top of an equal army are too much for an attacker bot that ignores buildings.
+- **Assault armies** (`ASSAULT_ARMY`, used by default when only one side has a headquarters): a real assault brings a big force against a skeleton garrison, the galaxy map's cap. Attacker 17 squads (more than its cap: the rest waits in reserve), defender 6. Firebase, 60 matches, garrisons with reserves: the **attacker won 78 %** (41 by the headquarters, 6 on time); the defender 12 on time and 1 by wiping out the attack. 12 matches were flagged as stalled on the way (bots don't look for the headquarters); average 8 minutes. Turrets (step 5) should bring this down toward 40-55 %.
+
+### Turrets and pads (2026-12-20)
+
+Step 5 of [BATTLES.md](BATTLES.md).
+
+- **Turrets** are buildings with a gun (`data.ts` `BUILDINGS`): machine gun (anti-infantry), cannon (anti-vehicle), anti-air, each 3000 health and 30-36 m range, 400 to build. Their damage against each class is set on the type (`vs`), in place of the class tables. The **emplacement** is a heavier gun (5000 health, 40 m) that only comes with its pad.
+- **Power:** a side's turrets fire only while one of its generators stands. A side that started without a generator (an attacker) needs none.
+- **Pads** (map `pads`): infantry capture them within 10 m, exactly as zones (same code). A held pad sees 20 m around it for its holder (rock blocks it, as for zones); a turret on it sees on its own. A turret on a pad has to be destroyed before the pad can be taken; an emplacement's pad is `capturable`: taking the pad takes the gun, which goes quiet while the pad is neutral.
+- **Building:** the side holding a pad builds a turret on it (400) or switches the one there to another kind (200, keeps its damage). It goes up 10 s later, and only if the pad is still theirs: lost meanwhile, the money is gone. The plate is always blocked ground, so building never changes the flow fields.
+- **Spending limit:** each side has a budget for the battle (`BUDGET`: attacker 1500, defender 3000, 2000 each in a skirmish; unlimited in the sandbox). Turrets are all it buys for now. Who holds a pad is public; what the enemy builds and its budget aren't.
+- **3D viewer:** pads are grey plates with a ring in the holder's colour; left-click your own pad for its build buttons. The panel shows your budget. The 2D viewer shows turrets but not pads.
+- **Numbers** (Firebase, assault armies, bots, 60 matches; the defender starts with a cannon, a machine gun and an anti-air turret at its gates and an emplacement over the north field): the **attacker still wins 78 %** (42 by the headquarters, 5 on time), as before turrets. Most matches the attacker kills the turrets on the way (the machine gun in 51, the emplacement in 24). 8 flagged as stalled on the way; average 8 minutes. Tuning waits for step 7: bots that defend and attack buildings will move this more than any turret number.
+
+### Neutral buildings (2026-12-21)
+
+Step 6 of [BATTLES.md](BATTLES.md). A neutral building stands on a pad (map `pads`, `kind`): it is captured like any pad, can't be destroyed or built on, and works for whoever holds it (`data.ts` `SITES`).
+
+- **Sensor tower:** its holder sees everything within 70 m, over rock too (a held zone sees 40 m, blocked by rock).
+- **Repair station:** mends its holder's units within 20 m by 3 % of their health a second (a marine in 33 s from nothing); not buildings, and fighting doesn't stop it.
+- **Firebase** has one of each in the middle ground: the sensor at 300, 180, the repair station by the south field.
+- **Not done:** the 3D viewer draws a plain mast and a shed; neither shows its range.
+
+### Bots and buildings (2026-12-21)
+
+Step 7 of [BATTLES.md](BATTLES.md). What a bot knows: all its own buildings, the enemy's while in sight, every pad (who holds it and whether a turret stands, as a player sees), and its own budget. The enemy headquarters' position comes from the map.
+
+- **Attack:** once no enemy army is in sight or remembered, the army goes for the enemy headquarters, before their zones: it falling ends the match, zones only count at the time limit. Capture teams still take zones. While an enemy headquarters stands the army never sweeps the map for enemies.
+- **Defend:** a building of ours with enemies at it, or losing health (artillery out of sight), counts as a raid, exactly like a zone being taken: a detachment picked to counter the raiders goes there.
+- **Pads:** capture teams go for pads after zones: neutral ones, and enemy ones with no turret or with one that comes with the pad. The budget goes on a turret on a held empty pad (the one nearest the enemy first), the kind that best counters their army; one at a time, and not while all our generators are down.
+- **Kill feed fix:** a destroyed building no longer counts as enemy army lost (each turret killed made the bot think their army smaller).
+- **Numbers** (Firebase, assault armies, bots, 60 matches): the **attacker wins 55 %**, all by the headquarters (78 % before). The defender wins 24 by wiping out the attacker, 3 on time. 2 flagged stalls (8 before), average 5.5 minutes (8 before). The emplacement changed hands or fell in every match.
+- **Not done:** bots don't switch a turret to another kind, don't count enemy turrets in their odds, and don't raid production buildings on purpose (only what lies on the way). Turrets they build to counter what they've seen, not what's coming.
+
+### Generated maps (2026-12-21)
+
+Step 8 of [BATTLES.md](BATTLES.md), first version: [gen.ts](../packages/sim/src/gen.ts), layouts in [layouts.json](../packages/sim/src/maps/layouts.json). A planet's map comes from its seed (`planet:<seed>`, `stronghold:<seed>`, `skirmish:<seed>`; the first two optionally `:<defence 0-2>`); the same seed is always the same map, about 40 ms to make.
+
+- **Layout:** the seed picks one (3 assault: Valley, Crossing, Switchback; 1 stronghold: Gauntlet, 768 m long; 2 skirmish: Ridge, Bridges), and one of its 8 flips and rotations. The landing is always turned to the left, because drop ships come in from the attacker's own edge, so 4 of the 8 differ.
+- **Carve:** all rock, then the rooms (circles with wobbly edges, or a drawn `poly`) and corridors (straight, swelling and pinching) are opened.
+- **Skirmish** (added 2026-12-21): a skirmish layout is its left half; rooms exactly on the middle line are shared. Everything (ground, clutter, the fill) is made for the left half and mirrored with the sides swapped, so the map is exactly fair (a test checks it). Both sides get a base, so the match is even armies and budgets, won by a headquarters. Only zones may stand on the middle line, at most one of them; turrets stay near each side's own base. Only flipped top to bottom, so 2 variants per layout. Per side: 2 zones, 2 turrets, 1 empty pad, 1 neutral building.
+- **Cover:** two sandbag rings just outside each contested zone's edge (as EaW does), on the first clear spots from its flanks round to its front and back.
+- **Base:** the defender's home zone in the middle of the base room, the headquarters behind it, barracks and depot to the sides, the generator at the back.
+- **Slots:** room middles, the mouths where corridors meet rooms, corridor middles (chokes). Each knows its depth: walking distance from the base, 0 there and 1 at the landing.
+- **Fill**, by wave function collapse over the slots: each slot keeps the things it may still hold (zone, defender zone, turret, emplacement, empty pad, neutral building, nothing), and the one with the fewest left is decided first, ties by the seed. Rules: turrets on mouths near the base (depth < 0.5) or on chokes (< 0.65); zones only in room middles (in corridors they clipped the walls and sat where nobody expects one), in the middle depths, 70 m apart, with the whole circle (+2 m) on open ground, and placed in a first pass before anything else (a neutral building took the last room a zone could have, and a 4-room layout failed 85 % of its tries); pads and turrets 40 m apart; nothing within 20 m of anything else. Counts by defence level `d`: 3 zones, `1 + d` turrets, `d` emplacements, a defender zone at 2, 2 empty pads, 1 neutral building (2 at level 2).
+- **Clutter:** loose rock in the rooms, more in a jungle, less in a desert; never near what was placed, in a corridor's middle, or cutting ground off.
+- **Checks:** the map loader's (everything on open ground and reachable), the base has two routes in (a layout rule), and the attacker's walk to its first zone is 50-260 m. A failed try rolls again from the next seed; 0 of 200 failed. About 60 ms a map.
+- **Themes:** temperate, snow, desert, jungle. The 3D viewer colours ground and rock by it.
+- **Numbers** (assault armies, bots, one battle per planet):
+
+  | | Attacker wins |
+  |---|---|
+  | Planets, defence 0 (40) | 72 % |
+  | **Planets, defence 1, the default (60)** | **43 %**; 42 % once zones had to fit |
+  | Planets, defence 1 with 2 turrets per level (40) | 35 % |
+  | Stronghold, defence 1 (20) | 35 % |
+  | **Stronghold, defence 2, the default (20)** | **0 %** (kept: a stronghold should need a far bigger army) |
+  | Planets with cover spots (60) | 43 % |
+  | **Planets after zones moved into rooms (60)** | 27 %; 35 % with the defender zone only at level 2; **45 %** also with one turret fewer per level (now the default) |
+  | Stronghold, same change (20) | 5 % |
+  | Skirmish after zones moved into rooms (60) | side 0 19, side 1 15, 26 draws |
+  | **Skirmish (60)** | **side 0 23, side 1 22, 15 draws** (11 of them both sides spent with even zones); 1 stall flag, 7.5 minutes |
+
+  The first layouts were too tight (45k m² open against Firebase's 164k) and the attacker won 22 %; rooms 40 % bigger and corridors 12 m wider moved that only to 25 %. The defence level is what matters.
+- **Not done:** bent corridors; water; props per theme; the 2D viewer ignores themes. Turret kinds are picked at random, not for their spot.
+
+### Bursts and impact (2026-12-21)
+
+- **Bursts** (EaW): a type with `burst: { n, gap }` fires n shots gap s apart; the next burst starts `cooldown` s after this one began, and each shot does 1/n of the damage, so dps is unchanged. Rocket Marines 2 rockets 0.3 s apart, Hornets 3 at 0.15 s (cooldown 0.5 -> 1.5 s), Anti-Air 4 missiles 0.1 s apart (0.15 let two of them under its path miss a drop ship by 10 %), the cannon turret 2 shells 0.25 s apart.
+- **Shells knock men down** (Halo Wars' ThrowUnits, until now only ability blasts): artillery, Scorpion, cannon turret and emplacement shells (`throws`) throw infantry within 60 % of the blast; they lie down 1.2 s, as when run over.
+- **Damage you can see** (EaW, 3D viewer): vehicles, aircraft and buildings smoke below 2/3 health and burn below 1/3.
+- **Found on the way:** 0.05 s ticks don't add up exactly, so a reload can end a tick late. The 0.3 s machine guns (warthog, gun turret) really fire every 0.35 s, 14 % under their listed dps; artillery and the emplacement lose 1-2 %, the rest nothing. Not fixed: it would be a balance change of its own. The Hornet's old 0.5 s cooldown ran at 0.55, so in bursts it now does its listed dps, about 10 % more than before.
+- **Numbers:** every counter still points the same way (marines keep 34 % against Hornets, was 44 %; Scorpions keep 69 % against marines, was 66 %; the rest within 4 points). Firebase: attacker 57 % (was 55 %), no stalls. Planets: 40 % (was 45 %).
+
 ### What Halo Wars and Empire at War have that we don't
 
 **Halo Wars is the lead reference for how units fight**: its numbers and a suggested build order are in [HALO-WARS.md](HALO-WARS.md). How EaW's engine uses its data (unit conversions, firing, the AI loop): [EAW-ENGINE.md](EAW-ENGINE.md).
@@ -609,13 +716,13 @@ From the game files: EaW: Forces of Corruption `config.meg` XML, and the Halo Wa
 
 | Missing | What the games do |
 |---|---|
-| **Bursts** | EaW tanks fire 2-4 shots 0.2 s apart, then reload. Same dps, more rhythm |
-| **Impact** | HW: explosions throw units (`ThrowUnits`) and shake the camera. EaW: damage effects at 66 % and 33 % health. Both: sound for everything; we have none |
-| **Harder counters** | EaW rockets: x5 vs tanks, x0.33 vs infantry (ours x2 / x0.35) |
+| ~~Bursts~~ | Done 2026-12-21, see "Bursts and impact" |
+| ~~Impact~~ | Done 2026-12-21, see "Bursts and impact" |
+| **Harder counters** | Wanted in HW2's style, not EaW's (x5 / x0.33). HW2's damage table isn't published (its files are protected); HW1's is in [HALO-WARS.md](HALO-WARS.md) |
 
 ## Match end
 
-Elimination. A **watchdog** flags *stalled* after 60 s game time with no damage and no closing of the gap between armies. Batch runs end the match as `stalled` (a test failure, logged with each Commander's goal). Live matches only log it. The watchdog never forces an attack.
+Elimination, or a side's headquarters falling, or the time limit (see Buildings). With a headquarters standing, two **spent** sides (nothing on the field, nothing to bring down, no garrison left to come out) are judged at once as at the time limit: 25 of 60 skirmish matches used to wait minutes for it with nobody left. A **watchdog** flags *stalled* after 60 s game time with no damage and no closing of the gap between armies. Batch runs end the match as `stalled` (a test failure, logged with each Commander's goal). Live matches only log it. The watchdog never forces an attack.
 
 ## Judging success
 

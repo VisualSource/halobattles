@@ -1,0 +1,21 @@
+{
+  "name": "Large Field",
+  "mirror": true,
+  "width": 400,
+  "height": 240,
+  "spawns": [{"x": 40, "y": 120}],
+  "terrain": [
+    {"type": "rock", "rect": [88, 32, 104, 52]},
+    {"type": "rock", "rect": [136, 176, 156, 196]},
+    {"type": "rock", "rect": [168, 96, 184, 116]},
+    {"type": "rock", "rect": [56, 184, 68, 204]},
+    {"type": "rock", "rect": [120, 64, 128, 80]}
+  ],
+  "zones": [],
+  "cover": [
+    {"x": 162, "y": 106},
+    {"x": 164, "y": 186},
+    {"x": 170, "y": 60},
+    {"x": 140, "y": 130}
+  ]
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COVER, MAPS, TICK_HZ, UNIT_BY_ID, VET, createWorld, hitChance, isBlocked, shotDamage, spawnSquad, step } from '../src/index.ts';
+import { cellIndex, loadMap, sightLine, visible, COVER, MAPS, TICK_HZ, UNIT_BY_ID, VET, createWorld, hitChance, isBlocked, shotDamage, spawnSquad, step } from '../src/index.ts';
 
 const range = (a: string, b: string, gap: number) => {
   const w = createWorld({ map: MAPS.open(), seed: 3, armies: [[], []] });
@@ -21,6 +21,25 @@ describe('shooting', () => {
   it('two guns together do the listed dps', () => {
     const s = UNIT_BY_ID.get('scorpion')!, perS = shotDamage(s, s) / s.cooldown + shotDamage(s, s, true) / s.coax!.cooldown;
     expect(perS).toBeCloseTo(s.dps);
+  });
+
+  it('a burst: n shots gap s apart, the next burst cooldown s after the first began; same dps', () => {
+    const t = UNIT_BY_ID.get('rocket')!, w = range('rocket', 'scorpion', 15), shooter = w.units[0].id, times: number[] = [];
+    for (let i = 0; i < TICK_HZ * 6; i++) { step(w); if (w.shots.some((x) => x.id === shooter)) times.push(w.tick); }
+    const [a, b, c] = times;
+    expect((b - a) / TICK_HZ).toBe(t.burst!.gap);
+    expect(Math.abs((c - a) / TICK_HZ - t.cooldown)).toBeLessThanOrEqual(1 / TICK_HZ + 1e-9); // 0.05 s steps don't add up exactly: a reload may end a tick late
+    expect((shotDamage(t, t) * t.burst!.n) / t.cooldown).toBeCloseTo(t.dps * 0.35); // rockets vs infantry: x0.35
+  });
+
+  it("a big shell knocks down the men near where it lands, a rifle doesn't", () => {
+    for (const [gun, down] of [['scorpion', true], ['marine', false]] as const) {
+      const w = range(gun, 'marine', 18);
+      for (const u of w.squads[1].units) { u.x = 118; u.y = 100; } // all on the aim point
+      let knocked = false;
+      for (let i = 0; i < TICK_HZ * 4 && !knocked; i++) { step(w); knocked = w.squads[1].units.some((u) => u.down > 0); }
+      expect(knocked).toBe(down);
+    }
   });
 
   it('a turret tracks a target behind a still hull, and holds fire until it bears', () => {
@@ -228,5 +247,56 @@ describe('veterancy', () => {
     expect(w.squads[0].xp + w.squads[2].xp).toBeCloseTo(500); // one marine squad's cost
     w.squads[0].xp = VET.at[2] * 500; step(w);
     expect(w.squads[0].level).toBe(2);
+  });
+});
+
+describe('rock', () => {
+  // a 4 m thick wall at x 48-52 and its mirror at 68-72, open north of y = 24
+  const wall = (type: string) => loadMap('wall', { name: 'Wall', mirror: true, width: 120, height: 120, terrain: [{ type, rect: [48, 24, 52, 120] }], spawns: [{ x: 10, y: 60 }], zones: [], cover: [] });
+  const across = (a: string, b: string, type = 'rock') => {
+    const w = createWorld({ map: wall(type), seed: 3, armies: [[], []] });
+    w.sandbox = true;
+    spawnSquad(w, 0, a, 42, 80); spawnSquad(w, 1, b, 58, 80);
+    for (const s of w.squads) applyHold(w, s.id, s.side);
+    for (let i = 0; i < TICK_HZ * 8; i++) step(w);
+    return w;
+  };
+  const applyHold = (w: ReturnType<typeof createWorld>, id: number, side: 0 | 1) => step(w, [{ side, squads: [id], kind: 'hold' }]);
+
+  it('hides and protects ground units from each other', () => {
+    const w = across('marine', 'scorpion');
+    expect(visible(w, 0, 58, 80)).toBe(false);
+    expect(w.damageDealt).toEqual([0, 0]);
+  });
+
+  it('water stops walking, not sight or fire', () => {
+    const w = across('marine', 'scorpion', 'water');
+    expect(isBlocked(w.map, 50, 80)).toBe(true);
+    expect(w.damageDealt[0]).toBeGreaterThan(0);
+    expect(w.damageDealt[1]).toBeGreaterThan(0);
+  });
+
+  it('does not stop aircraft, either way', () => {
+    const w = across('marine', 'hornet');
+    expect(w.damageDealt[0]).toBeGreaterThan(0);
+    expect(w.damageDealt[1]).toBeGreaterThan(0);
+  });
+
+  it('an ordered attack walks round it', () => {
+    const w = across('marine', 'scorpion');
+    for (let i = 0; i < TICK_HZ * 25 && !w.damageDealt[0]; i++) step(w, i ? [] : [{ side: 0, squads: [0], kind: 'attack', target: 1 }]);
+    expect(w.damageDealt[0]).toBeGreaterThan(0);
+  });
+
+  it('sight is the same from both ends and in the mirror', () => {
+    const m = MAPS.bastion(), mirror = (i: number) => i - (i % m.cols) + m.cols - 1 - (i % m.cols);
+    let seed = 1;
+    const cell = () => (seed = (seed * 48271) % 2147483647) % m.blocked.length;
+    for (let i = 0; i < 20000; i++) {
+      const a = cell(), b = cell(), s = sightLine(m, a, b);
+      expect(sightLine(m, b, a)).toBe(s);
+      expect(sightLine(m, mirror(a), mirror(b))).toBe(s);
+    }
+    expect(sightLine(m, cellIndex(m, 190, 200), cellIndex(m, 290, 200))).toBe(false); // through the fortress
   });
 });

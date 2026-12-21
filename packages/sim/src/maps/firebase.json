@@ -1,0 +1,54 @@
+{
+  "name": "Firebase",
+  "width": 480,
+  "height": 400,
+  "spawns": [{"x": 50, "y": 190}, {"x": 420, "y": 180}],
+  "terrain": [
+    {"type": "rock", "name": "central ridge, splits the north and south routes", "poly": [[130, 170], [190, 140], [270, 148], [290, 180], [262, 224], [170, 232]]},
+
+    {"type": "rock", "name": "north cliffs", "poly": [[90, 0], [300, 0], [280, 28], [200, 36], [120, 22]]},
+    {"type": "rock", "name": "north route outcrop", "poly": [[226, 82], [250, 74], [262, 92], [244, 106]]},
+    {"type": "rock", "name": "south route outcrop", "poly": [[196, 266], [216, 258], [226, 276], [204, 286]]},
+
+    {"type": "rock", "name": "long ridge, hides the side route from the south route", "poly": [[110, 322], [220, 308], [320, 312], [330, 328], [220, 330], [116, 340]]},
+
+    {"type": "rock", "name": "base wall, north", "rect": [340, 40, 352, 92]},
+    {"type": "rock", "name": "base wall, between the gates", "rect": [340, 124, 352, 228]},
+    {"type": "rock", "name": "base wall, south", "rect": [340, 260, 352, 320]},
+    {"type": "rock", "name": "base wall, corner", "rect": [340, 0, 352, 40]},
+    {"type": "rock", "name": "wall between the base and the works yard", "rect": [352, 272, 420, 284]},
+
+    {"type": "water", "name": "lake: the works yard can be shelled across it", "poly": [[352, 320], [380, 312], [396, 336], [384, 360], [352, 356]]}
+  ],
+  "zones": [
+    {"name": "landing zone", "x": 50, "y": 190, "r": 22, "home": 0},
+    {"name": "north field", "x": 190, "y": 88, "r": 18},
+    {"name": "south field", "x": 256, "y": 274, "r": 18},
+    {"name": "works yard", "x": 436, "y": 336, "r": 18, "held": 1},
+    {"name": "headquarters", "x": 420, "y": 180, "r": 22, "home": 1}
+  ],
+  "cover": [
+    {"name": "north gate", "x": 366, "y": 108},
+    {"name": "south gate", "x": 366, "y": 244},
+    {"name": "works yard", "x": 408, "y": 344},
+    {"name": "north field, facing the base", "x": 212, "y": 72},
+    {"name": "south field, facing the base", "x": 236, "y": 252},
+    {"name": "landing zone", "x": 82, "y": 190}
+  ],
+  "buildings": [
+    {"type": "hq", "side": 1, "x": 456, "y": 150},
+    {"type": "depot", "side": 1, "name": "north of the base", "x": 400, "y": 60},
+    {"type": "barracks", "side": 1, "name": "works yard", "x": 460, "y": 300},
+    {"type": "generator", "side": 1, "name": "works yard, south", "x": 420, "y": 372}
+  ],
+  "pads": [
+    {"name": "north gate", "x": 380, "y": 96, "side": 1, "turret": "cannon"},
+    {"name": "south gate", "x": 380, "y": 256, "side": 1, "turret": "gun"},
+    {"name": "by the headquarters", "x": 430, "y": 120, "side": 1, "turret": "flak"},
+    {"name": "emplacement over the north field: take it and it fires for you", "x": 230, "y": 118, "side": 1, "turret": "emplacement", "capturable": true},
+    {"name": "empty, by the landing zone", "x": 96, "y": 150},
+    {"name": "empty, south field", "x": 280, "y": 250},
+    {"name": "sensor tower: shows its holder the middle of the map", "x": 300, "y": 180, "kind": "sensor"},
+    {"name": "repair station by the south field", "x": 200, "y": 300, "kind": "repair"}
+  ]
+}
