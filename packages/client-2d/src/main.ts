@@ -56,7 +56,7 @@ function updatePanel(m: SnapMsg): void {
     const alive = m.units.filter((u) => u[2] === side).length;
     const [pop, cap] = m.econ[side] ?? [0, 0];
     $(`side${side}`).innerHTML = `<b>Side ${side}</b> (${init?.bots[side]}) · ${alive} units` +
-      (init?.map.zones.length ? ` · ${m.zones.filter((z) => z[0] === side).length} zones · pop ${pop < 0 ? '?' : pop}/${cap}` : '') + '<br>' +
+      (init?.map.zones.length ? ` · ${m.zones.filter((z) => z[0] === side).length} zones · pop ${pop < 0 ? '?' : pop}/${cap < 0 ? '?' : cap}` : '') + '<br>' +
       (it ? `goal <b>${it.goal}</b> · power ratio ${fmt(it.ratio)} / commit ${it.commit.toFixed(2)}` : '');
   }
   $('log').textContent = m.log.join('\n');

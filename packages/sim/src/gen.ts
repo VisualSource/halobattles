@@ -13,8 +13,11 @@ const CELL = 4, TRIES = 20;
 export interface Room { id: string; x: number; y: number; r: number; role?: string; poly?: number[][] }
 export interface Layout { name: string; width: number; height: number; rooms: Room[]; corridors: (string | number)[][] } // [room, room, width]
 
-/** A theme changes the look (the client colours ground and rock by it) and how much loose rock the rooms get, never the rules. */
-export const THEMES: Record<string, { clutter: number }> = { temperate: { clutter: 1 }, snow: { clutter: 0.7 }, desert: { clutter: 0.5 }, jungle: { clutter: 1.8 } };
+/** A theme changes the look (the client colours ground and rock by it), how much loose rock the rooms get and how wet the map
+ * is (the chance a strait or a loose blob is water), never the rules. */
+export const THEMES: Record<string, { clutter: number; water: number }> = {
+  temperate: { clutter: 1, water: 0.35 }, snow: { clutter: 0.7, water: 0.2 }, desert: { clutter: 0.5, water: 0.05 }, jungle: { clutter: 1.8, water: 0.5 },
+};
 
 /** What a planet asks for. assault: a defender's base against a landing. stronghold: a long assault layout, defence 2 by
  * default. skirmish: two equal sides, each with a base, the map mirrored. `defence` 0-2 raises turrets and emplacements. */
@@ -64,7 +67,12 @@ function attempt(p: Planet, t: number): MapFile | null {
   const theme = p.theme ?? pick(Object.keys(THEMES)), defence = p.defence ?? (mode === 'stronghold' ? 2 : 1);
   const W = L.width, cols = W / CELL, rows = L.height / CELL, open = new Uint8Array(cols * rows);
   const room = new Map(L.rooms.map((rm) => [rm.id, rm])), land = L.rooms.find((rm) => rm.role === 'landing')!, base = L.rooms.find((rm) => rm.role === 'base')!;
-  const corridors = L.corridors.map(([a, b, w]) => ({ a: room.get(a as string)!, b: room.get(b as string)!, w: w as number }));
+  // most corridors bend: their middle pushed sideways up to a quarter of their length; the choke sits on the bend
+  const corridors = L.corridors.map(([a, b, w]) => {
+    const A = room.get(a as string)!, B = room.get(b as string)!, d = Math.hypot(B.x - A.x, B.y - A.y), push = r() < 0.7 ? (r() * 2 - 1) * 0.25 * d : 0;
+    return { a: A, b: B, w: w as number, m: { x: (A.x + B.x) / 2 + ((A.y - B.y) / d) * push, y: (A.y + B.y) / 2 + ((B.x - A.x) / d) * push } };
+  });
+  const legs = corridors.flatMap((c) => [{ a: c.a as Vec2, b: c.m, w: c.w }, { a: c.m, b: c.b as Vec2, w: c.w }]);
   if (corridors.filter((c) => c.a === base || c.b === base).length < 2) throw new Error(`layout ${L.name}: the base needs two routes in`);
   const mid = (i: number) => ({ x: ((i % cols) + 0.5) * CELL, y: (Math.floor(i / cols) + 0.5) * CELL });
   const cellOf = (x: number, y: number) => Math.min(rows - 1, Math.max(0, Math.floor(y / CELL))) * cols + Math.min(cols - 1, Math.max(0, Math.floor(x / CELL)));
@@ -80,14 +88,21 @@ function attempt(p: Planet, t: number): MapFile | null {
       if (rm.poly ? inside(rm.poly, q.x, q.y) : Math.hypot(q.x - rm.x, q.y - rm.y) < edge(Math.atan2(q.y - rm.y, q.x - rm.x))) open[i] = 1;
     }
   }
-  for (const c of corridors) {
+  for (const c of legs) {
     const ph = r() * 2 * Math.PI, len = Math.hypot(c.b.x - c.a.x, c.b.y - c.a.y);
     for (let i = 0; i < open.length; i++) {
       const q = mid(i), s = Math.max(0, Math.min(1, ((q.x - c.a.x) * (c.b.x - c.a.x) + (q.y - c.a.y) * (c.b.y - c.a.y)) / (len * len)));
       if (Math.hypot(q.x - c.a.x - s * (c.b.x - c.a.x), q.y - c.a.y - s * (c.b.y - c.a.y)) < (c.w / 2) * (1 + 0.25 * Math.sin((s * len) / 25 + ph))) open[i] = 1;
     }
   }
-  if (skirmish) for (let i = 0; i < open.length; i++) if (i % cols < cols / 2) open[twin(i)] = open[i]; // the right half is the left's reflection
+  // straits: water through the rock between two rooms near each other with no corridor: no way across, but sight and fire cross
+  const wet = new Uint8Array(open.length), joined = (a: Room, b: Room) => corridors.some((c) => (c.a === a && c.b === b) || (c.a === b && c.b === a));
+  for (const [i, a] of L.rooms.entries()) for (const b of L.rooms.slice(i + 1)) {
+    const gap = Math.hypot(b.x - a.x, b.y - a.y) - a.r - b.r;
+    if (gap <= 0 || gap > 60 || joined(a, b) || r() >= THEMES[theme].water * 1.5) continue;
+    for (let j = 0; j < open.length; j++) if (!open[j] && segDist(mid(j), a, b) < 10) wet[j] = 1;
+  }
+  if (skirmish) for (let i = 0; i < open.length; i++) if (i % cols < cols / 2) { open[twin(i)] = open[i]; wet[twin(i)] = wet[i]; } // the right half is the left's reflection
 
   // a skirmish map's things are made for its left half (side 0) and mirrored for side 1, sides swapped
   const flip = <T extends { x: number; side?: number; home?: number; held?: number }>(o: T): T => ({ ...o, x: W - o.x,
@@ -103,7 +118,9 @@ function attempt(p: Planet, t: number): MapFile | null {
     { type: 'depot', side: 1, ...inBase(base.r * 0.1, -base.r * 0.6) },
     { type: 'generator', side: 1, ...inBase(base.r * 0.55, pick([1, -1]) * base.r * 0.55) },
   ]).map((b) => ({ ...b, x: Math.round(b.x) }));
-  const zones: MapFile['zones'] = [{ name: skirmish ? 'home' : 'landing zone', x: land.x, y: land.y, r: HOME_R, home: 0 }, { name: skirmish ? 'home' : 'base', x: base.x, y: base.y, r: HOME_R, home: 1 }];
+  // an assault's attacker lands at a start zone picked per match (sim.ts startAt): its landing room's, or a forward one
+  const starts = mode === 'assault';
+  const zones: MapFile['zones'] = [{ name: skirmish ? 'home' : 'landing zone', x: land.x, y: land.y, r: HOME_R, ...(starts ? { start: true } : { home: 0 }) }, { name: skirmish ? 'home' : 'base', x: base.x, y: base.y, r: HOME_R, home: 1 }];
 
   // slots from the graph: room middles, the mouths where corridors meet rooms, corridor middles (the chokes). Depth is walking
   // distance from the base the defences belong to: the defender's, or in a skirmish side 0's home, out to the middle
@@ -119,8 +136,8 @@ function attempt(p: Planet, t: number): MapFile | null {
   };
   for (const rm of L.rooms) if (rm !== base && rm !== land) slot(rm.x, rm.y, 'centre');
   for (const c of corridors) {
-    slot((c.a.x + c.b.x) / 2, (c.a.y + c.b.y) / 2, 'choke');
-    for (const [x, y] of [[c.a, c.b], [c.b, c.a]]) if (x !== other) { const d = unit(y.x - x.x, y.y - x.y), k = x.r - 10; slot(x.x + d.x * k, x.y + d.y * k, 'mouth'); }
+    slot(c.m.x, c.m.y, 'choke');
+    for (const x of [c.a, c.b]) if (x !== other) { const d = unit(c.m.x - x.x, c.m.y - x.y), k = x.r - 10; slot(x.x + d.x * k, x.y + d.y * k, 'mouth'); }
   }
 
   // fill: wave function collapse over the slots. Each slot keeps what it may still hold; the one with the fewest choices
@@ -144,20 +161,26 @@ function attempt(p: Planet, t: number): MapFile | null {
     if (W - 2 * s.x < SPACE) s.dom = new Set(['empty']);
     else { if (W - 2 * s.x < ZONE_SPACE) noZone(s); if (W - 2 * s.x < PAD_SPACE) for (const v of PADS) s.dom.delete(v); }
   }
+  // zones spread over both halves of the map, either side of the line from home to home: one goes on the half with fewer
+  // (on the line only while they're even). A skirmish zone off the middle line counts twice: it has a reflection
+  const halfOf = (q: Vec2) => { const c = ((other.x - own.x) * (q.y - own.y) - (other.y - own.y) * (q.x - own.x)) / Math.hypot(other.x - own.x, other.y - own.y); return Math.abs(c) < ZONE_R ? 0 : Math.sign(c); };
+  const onHalf: Record<number, number> = { [-1]: 0, 0: 0, 1: 0 };
+  const evenOut = (s: Slot) => { const h = halfOf(s); return h ? onHalf[h] <= onHalf[-h] : onHalf[1] === onHalf[-1]; };
   // two passes: the zones first (they are the battle: a neutral building took the last room a zone could have), then the rest
   for (const pass of [['zone', 'held'], PADS] as Fill[][]) {
-    const choices = (s: Slot) => [...s.dom].filter((v) => pass.includes(v) && left[v] > 0);
+    const choices = (s: Slot) => [...s.dom].filter((v) => pass.includes(v) && left[v] > 0 && (PADS.includes(v) || evenOut(s)));
     for (let todo = slots.filter((s) => !s.v && choices(s).length); todo.length; todo = slots.filter((s) => !s.v && choices(s).length)) {
       const fewest = Math.min(...todo.map((s) => choices(s).length)), s = pick(todo.filter((x) => choices(x).length === fewest)), c = choices(s);
       let roll = r() * c.reduce((a, v) => a + left[v], 0);
       s.v = c.find((v) => (roll -= left[v]) < 0) ?? c[c.length - 1];
       left[s.v]--;
+      if (!PADS.includes(s.v)) onHalf[halfOf(s)] += skirmish && !s.mid ? 2 : 1;
       for (const o of slots) if (!o.v && near(o, s, SPACE)) o.dom = new Set(['empty']);
       if (s.v === 'zone' || s.v === 'held') for (const o of slots) if (near(o, s, ZONE_SPACE) || (s.mid && o.mid)) noZone(o); // one shared zone in the middle at most: the rest go to the sides
       if (PADS.includes(s.v)) for (const o of slots) if (near(o, s, PAD_SPACE)) for (const v of PADS) o.dom.delete(v); // two turrets side by side cover the same ground
     }
   }
-  if (left.zone > 0 || left.held > 0) return null; // the zones are the battle: all of them, or roll again
+  if (left.zone > 0 || left.held > 0 || Math.abs(onHalf[1] - onHalf[-1]) > 1) return null; // the zones are the battle: all of them, spread, or roll again
   const owner = skirmish ? 0 : 1, pads: NonNullable<MapFile['pads']> = [];
   let neutrals = 0;
   const placed: MapFile['zones'] = [];
@@ -170,8 +193,10 @@ function attempt(p: Planet, t: number): MapFile | null {
     else if (s.v === 'pad') pads.push(at);
     else if (s.v === 'neutral') pads.push({ ...at, kind: neutrals++ % 2 ? 'repair' : 'sensor' });
   }
-  zones.push(...both(placed));
   const allPads = both(pads);
+  // a forward start: on the attacker's half, out of reach of the defender's turrets
+  if (starts) for (const z of placed) if (z.held === undefined && depthAt(cellOf(z.x, z.y)) >= 0.55 && !allPads.some((q) => q.side === 1 && near(q, z, 70))) z.start = true;
+  zones.push(...both(placed));
   // cover (EaW): two sandbag rings just outside each contested zone's edge, on the first clear spots from its flanks round
   // to the front and back; clear of rock, pads and buildings
   const coverAt = (z: Vec2) => {
@@ -188,25 +213,25 @@ function attempt(p: Planet, t: number): MapFile | null {
   const keep = [...zones, ...allPads, ...buildings, ...cover].map((o) => ({ x: o.x, y: o.y }));
   const blobs = Math.round((THEMES[theme].clutter * open.reduce((a, x) => a + x, 0) * CELL * CELL) / 1500 / (skirmish ? 2 : 1));
   for (let n = 0; n < blobs; n++) {
-    const c = mid(Math.floor(r() * open.length)), rad = 3 + r() * 5;
+    const pond = r() < THEMES[theme].water, c = mid(Math.floor(r() * open.length)), rad = pond ? 6 + r() * 8 : 3 + r() * 5;
     if (skirmish && c.x > W / 2 - rad - CELL) continue; // made on the left, mirrored
-    if (!open[cellOf(c.x, c.y)] || keep.some((q) => near(q, c, 22 + rad)) || corridors.some((co) => segDist(c, co.a, co.b) < co.w / 2 + rad + 4)) continue;
+    if (!open[cellOf(c.x, c.y)] || keep.some((q) => near(q, c, 22 + rad)) || legs.some((co) => segDist(c, co.a, co.b) < co.w / 2 + rad + 4)) continue;
     const hit: number[] = [];
     for (let i = 0; i < open.length; i++) if (open[i] && near(mid(i), c, rad)) hit.push(...(skirmish ? [i, twin(i)] : [i]));
-    for (const i of hit) open[i] = 0;
+    for (const i of hit) { open[i] = 0; wet[i] = pond ? 1 : 0; }
     const reach = walk(open, cols, cellOf(land.x, land.y));
-    if (reach.some((d, i) => open[i] && d < 0)) for (const i of hit) open[i] = 1; // cut something off: put it back
+    if (reach.some((d, i) => open[i] && d < 0)) for (const i of hit) { open[i] = 1; wet[i] = 0; } // cut something off: put it back
   }
 
   const file: MapFile = {
     name: `${L.name}, ${theme}`, theme, width: W, height: L.height, spawns: [{ x: land.x, y: land.y }, { x: base.x, y: base.y }],
     terrain: [], cover, zones, buildings, pads: allPads,
-    rows: Array.from({ length: rows }, (_, y) => Array.from({ length: cols }, (_, x) => (open[y * cols + x] ? '.' : '#')).join('')),
+    rows: Array.from({ length: rows }, (_, y) => Array.from({ length: cols }, (_, x) => (open[y * cols + x] ? '.' : wet[y * cols + x] ? '~' : '#')).join('')),
   };
   // checks: the loader's (everything on open ground and reachable), and the attacker's first zone neither on top of it nor far
   try { loadMap('check', file); } catch { return null; }
   const fromLand = walk(open, cols, cellOf(land.x, land.y));
-  const first = Math.min(...zones.filter((z) => z.home === undefined && z.held === undefined).map((z) => fromLand[cellOf(z.x, z.y)] * CELL));
+  const first = Math.min(...zones.filter((z) => z.home === undefined && z.held === undefined && z.name !== 'landing zone').map((z) => fromLand[cellOf(z.x, z.y)] * CELL));
   return first >= 50 && first <= 260 ? file : null;
 }
 

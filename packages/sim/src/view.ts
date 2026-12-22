@@ -1,5 +1,5 @@
 import { popUsed, sees, type World } from './sim.ts';
-import { popCap } from './data.ts';
+import { TICK_HZ, popCap } from './data.ts';
 import type { Side, SideView } from './types.ts';
 
 
@@ -8,7 +8,7 @@ export function buildView(w: World, side: Side): SideView {
   return {
     tick: w.tick,
     side,
-    map: w.map,
+    map: w.maps[side],
     fog: w.fog[side].slice(),
     own: w.squads.filter((s) => s.alive && s.side === side && s.type.role !== 'building').map((s) => ({
       id: s.id, typeId: s.type.id, role: s.type.role, cls: s.type.cls, cx: s.cx, cy: s.cy,
@@ -21,7 +21,7 @@ export function buildView(w: World, side: Side): SideView {
       .map((u) => ({ id: u.id, squad: u.squad, typeId: u.type.id, x: u.x, y: u.y, hp: u.hp })),
     enemyRoster: { ...w.roster[1 - side] },
     enemyKills: { ...w.kills[side] },
-    zones: w.zones.map((z) => ({ ...z })),
+    zones: w.known[side].map((z) => ({ ...z })),
     reserve: { ...w.reserve[side] },
     orbit: { ships: w.orbit[side].ships, units: { ...w.orbit[side].units } },
     pop: popUsed(w, side),
@@ -29,7 +29,7 @@ export function buildView(w: World, side: Side): SideView {
     buildings: w.units.filter((u) => u.alive && u.type.role === 'building' && (u.side === side || sees(w, side, u)))
       .map((u) => ({ id: u.id, squad: u.squad, typeId: u.type.id, side: u.side, x: u.x, y: u.y, hp: u.hp })),
     pads: w.pads.map((p) => ({ x: p.x, y: p.y, kind: p.kind, capturable: p.capturable, owner: p.owner, progress: p.progress,
-      armed: p.gun >= 0 && w.units[p.gun].alive, building: p.owner === side && !!p.build && p.build.side === side })),
+      armed: p.gun >= 0 && w.units[p.gun].alive, building: p.owner === side && !!p.build && p.build.side === side, wait: p.wait / TICK_HZ })),
     budget: w.budget[side],
   };
 }

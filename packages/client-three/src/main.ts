@@ -87,7 +87,7 @@ const WRECK_S = 4; // s a dead unit stays before it's gone
 const wrecks = new Set<UnitObj & { t0: number; puff: number }>();
 const units = new Map<number, UnitObj>();
 const ringGeo = new THREE.RingGeometry(0.8, 1, 24).rotateX(-Math.PI / 2);
-let zoneArcs: THREE.Mesh[] = [], zoneDiscs: THREE.Mesh[] = [], coverDiscs: THREE.Mesh[] = [], padRings: THREE.Mesh[] = [];
+let zoneArcs: THREE.Mesh[] = [], zoneDiscs: THREE.Mesh[] = [], coverDiscs: THREE.Mesh[] = [], padRings: THREE.Mesh[] = [], padFrames: THREE.Mesh[] = [];
 let padSel = -1; // the own pad whose build buttons show
 let fogTex: THREE.DataTexture | null = null, fogMesh: THREE.Mesh | null = null;
 let shotLines: THREE.LineSegments, projMesh: THREE.InstancedMesh;
@@ -136,6 +136,14 @@ function buildMap(m: InitMsg['map']): void {
     return d;
   });
   // turret pads: a plate, and a ring around its capture circle in the colour of whoever holds it
+  // a turret going up: a scaffold frame that rises with the build
+  padFrames = m.pads.map((p) => {
+    const f = new THREE.Mesh(new THREE.BoxGeometry(PAD.half * 1.6, 3, PAD.half * 1.6).translate(0, 1.5, 0), new THREE.MeshBasicMaterial({ color: '#d8c27a', wireframe: true }));
+    f.position.set(p.x, 0.4, p.y);
+    f.visible = false;
+    world.add(f);
+    return f;
+  });
   padRings = m.pads.map((p) => {
     const plate = new THREE.Mesh(new THREE.BoxGeometry(PAD.half * 2, 0.4, PAD.half * 2), new THREE.MeshStandardMaterial({ color: '#6d7480', roughness: 0.8 }));
     plate.position.set(p.x, 0.2, p.y);
@@ -270,7 +278,7 @@ function onSnap(m: SnapMsg): void {
   for (const side of [0, 1]) {
     const it = m.intents[side], [pop, cap] = m.econ[side] ?? [0, 0];
     $(`side${side}`).innerHTML = `<b>Side ${side}</b> · ${m.units.filter((u) => u[2] === side).length} units` +
-      (init.map.zones.length ? ` · ${m.zones.filter((z) => z[0] === side).length} zones<br>pop ${pop < 0 ? '?' : pop}/${cap}` : '') +
+      (init.map.zones.length ? ` · ${m.zones.filter((z) => z[0] === side).length} zones<br>pop ${pop < 0 ? '?' : pop}/${cap < 0 ? '?' : cap}` : '') +
       ((m.econ[side]?.[2] ?? -1) >= 0 && !sandbox ? ` · budget ${m.econ[side][2]}` : '') +
       (it ? `<br>goal <b>${it.goal}</b> · ratio ${Number.isFinite(it.ratio) ? it.ratio.toFixed(2) : '∞'}` : '');
   }
@@ -300,7 +308,11 @@ function onSnap(m: SnapMsg): void {
     mat.color = s ? SIDE_COLOR[s[1]] : WHITE;
     mat.opacity = s ? 0.4 : 0.12;
   });
-  m.pads.forEach(([owner], i) => { (padRings[i].material as THREE.MeshBasicMaterial).color = owner < 0 ? new THREE.Color('#ffffff') : SIDE_COLOR[owner]; });
+  m.pads.forEach(([owner, , , left], i) => {
+    (padRings[i].material as THREE.MeshBasicMaterial).color = owner < 0 ? new THREE.Color('#ffffff') : SIDE_COLOR[owner];
+    padFrames[i].visible = left >= 0;
+    padFrames[i].scale.y = Math.max(0.05, 1 - left / PAD.buildS);
+  });
   // zones
   m.zones.forEach(([owner, progress], i) => {
     (zoneDiscs[i].material as THREE.MeshBasicMaterial).color = owner < 0 ? new THREE.Color('#ffffff') : SIDE_COLOR[owner];
@@ -838,10 +850,10 @@ function refreshBar(force = false): void {
   };
   if (pad) { // the chosen pad: build a turret, or switch the one there (the server checks pad, budget and kind)
     const gun = pad[2] >= 0 ? cur?.units.find((u) => u[0] === pad[2]) : undefined, now = gun ? init.types[gun[1]].id : null;
-    bar.insertAdjacentHTML('beforeend', `<span class="muted" style="align-self:center">pad<br>${pad[3] >= 0 ? `up in ${Math.ceil(pad[3])} s` : `budget ${budget}`}</span>`);
+    bar.insertAdjacentHTML('beforeend', `<span class="muted" style="align-self:center">pad<br>${pad[3] >= 0 ? `up in ${Math.ceil(pad[3])} s` : pad[5] > 0 ? `rebuild in ${Math.ceil(pad[5])} s` : `budget ${budget}`}</span>`);
     for (const id of TURRETS) {
       const t = type(id), cost = now ? PAD.change : PAD.cost;
-      button(`<b>${now ? 'To ' : ''}${t.name}</b><span class="muted">${cost}</span>`, pad[3] >= 0 || id === now || cost > budget, () => command({ squads: [], kind: 'build', target: padSel, typeId: id }));
+      button(`<b>${now ? 'To ' : ''}${t.name}</b><span class="muted">${cost}</span>`, pad[3] >= 0 || pad[5] > 0 || id === now || cost > budget, () => command({ squads: [], kind: 'build', target: padSel, typeId: id }));
     }
   }
   for (const [id, n] of Object.entries(pool.reserve)) if (n > 0) {

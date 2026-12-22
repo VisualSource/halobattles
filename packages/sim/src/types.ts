@@ -79,13 +79,15 @@ export interface MapDef {
 export interface PadDef { x: number; y: number; side?: Side; turret?: string; capturable?: boolean; kind?: 'sensor' | 'repair' }
 
 /** Pad state: captured like a zone (radius r), `gun` the turret on it (unit id, -1 none), `build` a turret going up. */
-export interface Pad extends PadDef { r: number; owner: Side | -1; progress: number; gun: number; build: { side: Side; type: string; t: number } | null }
+/** wait: ticks left before the pad takes a build order again (its turret fell). */
+export interface Pad extends PadDef { r: number; owner: Side | -1; progress: number; gun: number; build: { side: Side; type: string; t: number } | null; wait: number }
 
 /** A building standing on the map at the start: `type` is an id in data.ts BUILDINGS. */
 export interface BuildingDef { type: string; side: Side; x: number; y: number }
 
 /** A capture zone (base site). `home` is a side's main zone: it starts with it, and it's worth more cap. `held`: an ordinary zone a side starts with. */
-export interface ZoneDef { x: number; y: number; r: number; home?: Side; held?: Side }
+/** start: side 0 may land here; one such zone, picked by the match's seed, becomes its home (generated assaults: the defender can't plan for it). */
+export interface ZoneDef { x: number; y: number; r: number; home?: Side; held?: Side; start?: boolean }
 
 /** Zone state. progress runs -1 (side 1 owns) .. 0 (neutral) .. +1 (side 0 owns). Public to both sides. */
 export interface Zone extends ZoneDef { owner: Side | -1; progress: number }
@@ -200,7 +202,7 @@ export interface EnemyView { id: number; squad: number; typeId: string; x: numbe
 export interface BuildingView { id: number; squad: number; typeId: string; side: Side; x: number; y: number; hp: number }
 
 /** A pad as everyone sees it (who holds it, whether a turret stands); `building`: a turret going up, own pads only. */
-export interface PadView { x: number; y: number; kind?: string; capturable?: boolean; owner: Side | -1; progress: number; armed: boolean; building: boolean }
+export interface PadView { x: number; y: number; kind?: string; capturable?: boolean; owner: Side | -1; progress: number; armed: boolean; building: boolean; wait: number }
 
 /** Everything a side may know. The only input a bot gets. */
 export interface SideView {

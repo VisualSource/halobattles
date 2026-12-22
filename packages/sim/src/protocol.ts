@@ -35,13 +35,13 @@ export interface SnapMsg {
   intents: [Intent | null, Intent | null];
   /** per zone: [owner (-1 neutral), progress -1..1] */
   zones: number[][];
-  /** per pad, public: [owner (-1 neutral), progress -1..1, turret unit id (-1 none), s until a turret goes up (-1 none), its typeIndex (-1)] */
+  /** per pad, public: [owner (-1 neutral), progress -1..1, turret unit id (-1 none), s until a turret goes up (-1 none), its typeIndex (-1), s until it takes an order again (its turret fell)] */
   pads: number[][];
-  /** per side: [population on the field (incl. landings under way), field cap, budget left (-1: the enemy's, hidden)] */
+  /** per side: [population on the field (incl. landings under way), field cap, budget left (-1: the enemy's, hidden; its cap too, it counts zones)] */
   econ: number[][];
   /** per side: what it can still bring down (null for the enemy in a player's view: that stays hidden) */
   pools: ({ reserve: Record<string, number>; orbit: { ships: number; units: Record<string, number> } } | null)[];
-  /** landings under way, public to both sides (EaW: you see the drop coming): [x, y, side, seconds left, ship 0/1] */
+  /** landings under way, the enemy's where seen (EaW: you see the drop coming): [x, y, side, seconds left, ship 0/1] */
   landings: number[][];
   /** drop ships crossing the map: [id, x, y, side, turning back 0/1] */
   ships: number[][];
@@ -75,8 +75,9 @@ const r2 = (v: number) => Math.round(v * 100) / 100;
 const TYPES = [...UNIT_TYPES, ...BUILDINGS]; // what init.types lists and snapshots index into
 const typeIndex = new Map(TYPES.map((t, i) => [t.id, i]));
 
-export function encodeInit(w: World, bots: [string, string]): InitMsg {
-  const m = w.map;
+/** viewSide: a player gets its side's map (the defender's doesn't show where the attacker landed). */
+export function encodeInit(w: World, bots: [string, string], viewSide: Side | -1 = -1): InitMsg {
+  const m = viewSide === -1 ? w.map : w.maps[viewSide];
   return {
     t: 'init', seed: w.seed, types: TYPES, bots,
     map: { id: m.id, name: m.name, width: m.width, height: m.height, cell: m.cell, cols: m.cols, rows: m.rows, blocked: [...m.blocked], spawns: m.spawns, zones: m.zones, cover: m.cover, pads: m.pads, theme: m.theme },
@@ -101,8 +102,11 @@ export function encodeSnap(w: World, shots: Shot[], intents: [Intent | null, Int
       // enemy squads only by where they are; their orders stay hidden
       squads: full.squads.filter((s) => shownSquads.has(s[0])).map((s) => (s[1] === viewSide ? s : [s[0], s[1], s[2], s[3], 0, 0, s[2], s[3], s[8], s[9], s[10], -1, s[12], s[13]])),
       intents: viewSide === 0 ? [intents[0], null] : [null, intents[1]],
-      econ: full.econ.map((e, sd) => (sd === viewSide ? e : [-1, e[1], -1])),
-      pads: full.pads.map((p) => (p[0] === viewSide ? p : [p[0], p[1], p[2], -1, -1])), // who holds a pad is public, what they build isn't // the cap follows from public zones
+      zones: w.known[viewSide].map((z) => [z.owner, r2(z.progress)]), // as last seen
+      log: full.log.filter((l) => !l.includes(' -> ')), // shortcut: drops every zone change line, own too (the map shows those); tag log lines by side if the log matters to players
+      landings: full.landings.filter((l) => l[2] === viewSide || seen(l[0], l[1])),
+      econ: full.econ.map((e, sd) => (sd === viewSide ? e : [-1, -1, -1])), // the cap would count the enemy's zones
+      pads: full.pads.map((p) => (p[0] === viewSide ? p : [p[0], p[1], p[2], -1, -1, p[5]])), // who holds a pad is public, what they build isn't
       pools: full.pools.map((p, sd) => (sd === viewSide ? p : null)),
       ships: full.ships.filter((s) => s[3] === viewSide || sees(w, viewSide, { type: DROP_SHIP, x: s[1], y: s[2] })),
       fog: viewSide === 0 ? [full.fog[0], ''] : ['', full.fog[1]],
@@ -111,7 +115,7 @@ export function encodeSnap(w: World, shots: Shot[], intents: [Intent | null, Int
   return {
     t: 'snap', tick: w.tick, speed, paused, winner: w.winner, stalled: w.stalled, intents, log: w.log.slice(-10),
     zones: w.zones.map((z) => [z.owner, r2(z.progress)]),
-    pads: w.pads.map((p) => [p.owner, r2(p.progress), p.gun >= 0 && w.units[p.gun].alive ? p.gun : -1, p.build ? r2(p.build.t / TICK_HZ) : -1, p.build ? typeIndex.get(p.build.type)! : -1]),
+    pads: w.pads.map((p) => [p.owner, r2(p.progress), p.gun >= 0 && w.units[p.gun].alive ? p.gun : -1, p.build ? r2(p.build.t / TICK_HZ) : -1, p.build ? typeIndex.get(p.build.type)! : -1, r2(p.wait / TICK_HZ)]),
     econ: ([0, 1] as const).map((sd) => [popUsed(w, sd), popCap(w.zones, sd), w.budget[sd]]),
     pools: ([0, 1] as const).map((sd) => ({ reserve: { ...w.reserve[sd] }, orbit: { ships: w.orbit[sd].ships, units: { ...w.orbit[sd].units } } })),
     landings: w.landings.map((l) => [r2(l.x), r2(l.y), l.side, r2(l.t / TICK_HZ), l.ship ? 1 : 0]),

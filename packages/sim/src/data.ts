@@ -77,7 +77,9 @@ export const TURRETS = ['gun', 'cannon', 'flak']; // what a pad can build
 /** Neutral buildings on pads: a sensor tower shows its owner everything in r m, rock or not; a repair station mends its owner's
  * units within r m by `rate` of their health a second. */
 export const SITES = { sensor: { name: 'Sensor tower', r: 70 }, repair: { name: 'Repair station', r: 20, rate: 0.03 } };
-export const PAD = { r: 10, half: 2.5, cost: 400, change: 200, buildS: 10, sight: 20 }; // capture radius; half its width; a new turret, switching one to another kind; s to build; m a held pad sees
+// capture radius; half its width; a new turret, switching one to another kind; s to build (HW, EaW: it goes up where you see it); s
+// after a turret on it falls before another can be ordered (EaW); m a held pad sees
+export const PAD = { r: 10, half: 2.5, cost: 400, change: 200, buildS: 20, rebuildS: 30, sight: 20 };
 /** Most a side may spend in one battle (pads for now). The galaxy map will set it; the testbed's are a first guess. */
 export const BUDGET = { attacker: 1500, defender: 3000, even: 2000 };
 

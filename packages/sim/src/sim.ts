@@ -34,6 +34,10 @@ export interface World {
   roster: [Record<string, number>, Record<string, number>]; // starting units per type: public pre-battle info
   kills: [Record<string, number>, Record<string, number>]; // [side] = enemy units that side killed (its kill feed)
   zones: Zone[];
+  /** each side's map (the defender's without the attacker's picked start zone) and zones as last seen: a zone's state shows
+   * only to a side that sees it or owns (or owned) it, like an enemy unit */
+  maps: [MapDef, MapDef];
+  known: [Zone[], Zone[]];
   reserve: [Record<string, number>, Record<string, number>]; // squads per type waiting to land (brought, over the cap)
   orbit: [{ ships: number; units: Record<string, number> }, { ships: number; units: Record<string, number> }];
   arrivals: Arrival[]; // orbit schedule (both sides)
@@ -52,8 +56,18 @@ export interface World {
 
 const STANCES: Stance[] = ['aggressive', 'defensive', 'holdFire'];
 
+const fresh = (zs: MapDef['zones']): Zone[] => zs.map((z) => { const owner = z.home ?? z.held ?? -1; return { ...z, owner, progress: owner === 0 ? 1 : owner === 1 ? -1 : 0 }; });
+
+/** A map with start zones: side 0 lands at one, picked by the match's seed, so the defender can't know which. */
+function startAt(m: MapDef, seed: number): MapDef {
+  const starts = m.zones.filter((z) => z.start);
+  if (!starts.length) return m;
+  const s = starts[Math.floor(rng(seed ^ 0x2545f491)() * starts.length)];
+  return { ...m, spawns: [{ x: s.x, y: s.y }, m.spawns[1]], zones: m.zones.map((z) => (z === s ? { ...z, home: 0 as Side } : z)) };
+}
+
 export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[], ArmySpec[]]; jitter?: number; arrivals?: Arrival[]; budget?: [number, number] }): World {
-  const m = o.map;
+  const m = startAt(o.map, o.seed);
   const w: World = {
     tick: 0, seed: o.seed, rand: rng(o.seed), luck: [rng(o.seed ^ 0x5bd1e995), rng(o.seed ^ 0x5bd1e995)], map: m, units: [], squads: [], projectiles: [],
     pending: [], commandLog: [], shots: [], hits: [],
@@ -62,11 +76,11 @@ export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[],
     hash: new SpatialHash(m.width, m.height), flow: new FlowCache(m),
     winner: null, stalled: false, lastProgress: 0, minGap: Infinity, minZoneGap: [Infinity, Infinity], damageDealt: [0, 0], dealtBy: [{}, {}], takenBy: [{}, {}], log: [],
     roster: [{}, {}], kills: [{}, {}],
-    zones: m.zones.map((z) => { const owner = z.home ?? z.held ?? -1; return { ...z, owner, progress: owner === 0 ? 1 : owner === 1 ? -1 : 0 }; }),
+    zones: fresh(m.zones), maps: [m, o.map], known: [fresh(o.map.zones), fresh(o.map.zones)],
     reserve: [{}, {}], orbit: [{ ships: 0, units: {} }, { ships: 0, units: {} }], arrivals: o.arrivals ?? [],
     landings: [], ships: [], shipsLost: [0, 0],
     sandbox: false, hq: [-1, -1], budget: o.budget ?? [0, 0], gens: [[], []],
-    pads: m.pads.map((p) => { const owner = p.side ?? -1; return { ...p, r: PAD.r, owner, progress: owner === 0 ? 1 : owner === 1 ? -1 : 0, gun: -1, build: null }; }), garrisonT: new Map(), garrisonLeft: new Map(),
+    pads: m.pads.map((p) => { const owner = p.side ?? -1; return { ...p, r: PAD.r, owner, progress: owner === 0 ? 1 : owner === 1 ? -1 : 0, gun: -1, build: null, wait: 0 }; }), garrisonT: new Map(), garrisonLeft: new Map(),
   };
   for (const side of [0, 1] as Side[]) {
     const spawn = m.spawns[side], fwd = side === 0 ? 1 : -1;
@@ -507,7 +521,7 @@ function powered(w: World, u: Unit): boolean {
 /** Build a turret on a pad the side holds, or switch the one there to another kind: paid from the battle's budget, up in PAD.buildS. */
 function build(w: World, c: Command): void {
   const p = Number.isInteger(c.target) ? w.pads[c.target!] : undefined, type = c.typeId;
-  if (!p || p.kind || p.owner !== c.side || p.build || typeof type !== 'string' || !TURRETS.includes(type)) return;
+  if (!p || p.kind || p.owner !== c.side || p.build || p.wait > 0 || typeof type !== 'string' || !TURRETS.includes(type)) return;
   const gun = p.gun >= 0 && w.units[p.gun].alive ? w.units[p.gun] : null;
   if (gun && (gun.side !== c.side || gun.type.id === type)) return;
   const cost = gun ? PAD.change : PAD.cost;
@@ -918,7 +932,9 @@ function updateZones(w: World): boolean {
   let changed = false;
   for (const [i, z] of w.zones.entries()) changed = swing(w, z, `zone ${i}`) || changed;
   for (const [i, p] of w.pads.entries()) {
-    const gun = p.gun >= 0 && w.units[p.gun].alive ? w.units[p.gun] : null;
+    if (p.wait > 0) p.wait--;
+    if (p.gun >= 0 && !w.units[p.gun].alive) { p.gun = -1; p.wait = PAD.rebuildS * TICK_HZ; p.build = null; } // fell: a refit under way goes with it
+    const gun = p.gun >= 0 ? w.units[p.gun] : null;
     // a turret has to go before its pad can be taken; an emplacement (capturable) is taken with its pad
     if ((!gun || p.capturable) && swing(w, p, `pad ${i}`)) {
       changed = true;
@@ -986,6 +1002,10 @@ function updateFog(w: World): void {
   }
   for (const z of w.zones) if (z.owner !== -1) reveal(z.owner, z.x, z.y, ZONE_SIGHT); // a held zone is an outpost: it keeps watch
   for (const p of w.pads) if (p.owner !== -1) p.kind === 'sensor' ? reveal(p.owner, p.x, p.y, SITES.sensor.r, true) : reveal(p.owner, p.x, p.y, PAD.sight);
+  for (const sd of [0, 1] as Side[]) w.zones.forEach((z, i) => {
+    const k = w.known[sd][i];
+    if (z.owner === sd || k.owner === sd || w.fog[sd][cellIndex(m, z.x, z.y)]) w.known[sd][i] = { ...z }; // yours: you hear when it's taken
+  });
 }
 
 /**

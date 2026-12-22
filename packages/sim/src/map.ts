@@ -87,7 +87,7 @@ export function loadMap(id: string, f: MapFile): MapDef {
     if (walk[cellIndex(m, p.x, p.y)] === 0x7fffffff) fail(`${kind} at ${p.x}, ${p.y} can't be reached on foot`);
   }
   for (const p of pads) if (walk[cellIndex(m, nearestOpen(m, p).x, nearestOpen(m, p).y)] === 0x7fffffff) fail(`pad at ${p.x}, ${p.y} can't be reached on foot`);
-  for (const z of zones) if (!(z.r > 0) || ![undefined, 0, 1].includes(z.home) || ![undefined, 0, 1].includes(z.held)) fail(`zone at ${z.x}, ${z.y}: needs r > 0, and home and held are 0 or 1`);
+  for (const z of zones) if (!(z.r > 0) || ![undefined, 0, 1].includes(z.home) || ![undefined, 0, 1].includes(z.held) || (z.start && (z.home !== undefined || z.held !== undefined || f.mirror))) fail(`zone at ${z.x}, ${z.y}: needs r > 0, home and held 0 or 1, and a start zone neither (and no mirror)`);
   return m;
 }
 

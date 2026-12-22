@@ -28,12 +28,11 @@ const players = (): [string, string] => [0, 1].map((sd) => (controller(sd as Sid
 function start(seed: number): void {
   match = createMatch({ seed, map, bots: [DIFFICULTY[levels[0]], DIFFICULTY[levels[1]]], sandbox });
   if (!sandbox) match.human = [!!controller(0), !!controller(1)]; // whoever holds a side keeps it across matches
-  init = encodeInit(match.world, players());
+  init = encodeInit(match.world, players()); // spectators'; a player gets its side's (announce)
   rec = sandbox ? null : new Recorder(match, map, players());
   shots = []; acc = 0; endedAt = 0; stallLogged = false; queued = [];
   console.log(`match start seed=${seed} ${sandbox ? 'SANDBOX' : `players=${players().join(' vs ')}`}`);
-  for (const ws of role.keys()) send(ws, init);
-  if (role.size) announce();
+  announce();
 }
 
 function saveReport(id: string, r: BattleReport): void {
@@ -46,16 +45,19 @@ function send(ws: WebSocket, msg: object): void {
 }
 
 /** Tell everyone who plays what (and each connection its own side). */
-function announce(): void {
+function announce(inits = true): void {
   match.human = sandbox ? [true, true] : [!!controller(0), !!controller(1)];
-  for (const [ws, side] of role) send(ws, { t: 'role', side, players: players(), sandbox });
+  for (const [ws, side] of role) {
+    if (inits) send(ws, sandbox || side < 0 ? init : encodeInit(match.world, players(), side)); // a player's map hides what its side can't know
+    send(ws, { t: 'role', side, players: players(), sandbox });
+  }
 }
 
 wss.on('connection', (ws) => {
   role.set(ws, -1);
   send(ws, init);
   send(ws, { t: 'role', side: -1, players: players(), sandbox });
-  ws.on('close', () => { role.delete(ws); announce(); }); // a side left behind goes back to its bot
+  ws.on('close', () => { role.delete(ws); announce(false); }); // a side left behind goes back to its bot
   ws.on('message', (raw) => {
     let m: ClientMsg;
     try { m = JSON.parse(String(raw)); } catch { return; }
@@ -71,7 +73,7 @@ wss.on('connection', (ws) => {
     } else if (m?.t === 'difficulty' && (m.side === 0 || m.side === 1) && LEVELS.includes(m.level)) {
       levels[m.side] = m.level;
       match.bots[m.side].cfg = DIFFICULTY[m.level];
-      announce();
+      announce(false);
     } else if (m?.t === 'sandbox' && typeof m.on === 'boolean') {
       sandbox = m.on;
       start(match.world.seed);

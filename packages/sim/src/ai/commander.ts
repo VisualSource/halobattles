@@ -730,7 +730,7 @@ export class Commander {
     if (v.budget < PAD.cost || v.pads.some((p) => p.building)) return null;
     const hadPower = v.map.buildings.some((b) => b.type === 'generator' && b.side === v.side);
     if (hadPower && !v.buildings.some((b) => b.side === v.side && b.typeId === 'generator')) return null;
-    const at = v.pads.map((p, i) => ({ p, i })).filter(({ p }) => p.owner === v.side && !p.kind && !p.armed)
+    const at = v.pads.map((p, i) => ({ p, i })).filter(({ p }) => p.owner === v.side && !p.kind && !p.armed && p.wait <= 0)
       .sort((a, b) => dist(front.x, front.y, a.p.x, a.p.y) - dist(front.x, front.y, b.p.x, b.p.y))[0];
     if (!at) return null;
     const type = TURRETS.map((id) => UNIT_BY_ID.get(id)!).sort((a, b) => counterValue(b, theirs) - counterValue(a, theirs) || a.id.localeCompare(b.id))[0];

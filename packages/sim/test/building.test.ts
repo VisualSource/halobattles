@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Commander, DIFFICULTY, TICK_HZ, buildView, TIME_LIMIT, cellIndex, createWorld, loadMap, popUsed, spawnSquad, step, type MapFile } from '../src/index.ts';
+import { Commander, DIFFICULTY, PAD, TICK_HZ, buildView, TIME_LIMIT, cellIndex, createWorld, loadMap, popUsed, spawnSquad, step, type MapFile } from '../src/index.ts';
 
 const file = (o: Partial<MapFile> = {}): MapFile => ({
   name: 'T', width: 120, height: 80, spawns: [{ x: 10, y: 40 }, { x: 110, y: 20 }], terrain: [], cover: [],
@@ -84,14 +84,25 @@ describe('pads and turrets', () => {
     expect(w.budget[0]).toBe(700);
     step(w, [{ side: 0, squads: [], kind: 'build', target: 0, typeId: 'gun' }]);
     expect(w.budget[0]).toBe(300);
-    run(w, 10);
+    run(w, PAD.buildS - 1);
+    expect(w.pads[0].gun).toBe(-1); // still going up
+    run(w, 1);
     const gun = w.units[w.pads[0].gun];
     expect([gun.type.id, gun.side, gun.x, gun.y]).toEqual(['gun', 0, 60, 40]);
     step(w, [{ side: 0, squads: [], kind: 'build', target: 0, typeId: 'cannon' }]); // switch: 200
-    run(w, 10);
+    run(w, PAD.buildS);
     expect([w.units[w.pads[0].gun].type.id, w.budget[0]]).toEqual(['cannon', 100]);
     step(w, [{ side: 0, squads: [], kind: 'build', target: 0, typeId: 'flak' }]); // 100 left: no
     expect(w.pads[0].build).toBe(null);
+    // the turret falls: no new order for PAD.rebuildS
+    w.budget[0] = 1000;
+    w.units[w.pads[0].gun].alive = false;
+    step(w);
+    step(w, [{ side: 0, squads: [], kind: 'build', target: 0, typeId: 'gun' }]);
+    expect([w.pads[0].gun, w.pads[0].build, w.budget[0]]).toEqual([-1, null, 1000]);
+    run(w, PAD.rebuildS);
+    step(w, [{ side: 0, squads: [], kind: 'build', target: 0, typeId: 'gun' }]);
+    expect(w.budget[0]).toBe(600);
   });
 
   it('turrets fire only while a generator stands', () => {
