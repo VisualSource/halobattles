@@ -40,7 +40,7 @@ describe('generated maps', () => {
       if (m.blocked.includes(2)) wet++;
       expect(m.zones.filter((z) => z.home === undefined).length).toBeGreaterThanOrEqual(3);
       expect(m.buildings.filter((b) => b.type === 'hq').map((b) => b.side)).toEqual(kind === 'skirmish' ? [1, 0] : [1]);
-      expect(m.spawns[0].x).toBeLessThanOrEqual(m.spawns[1].x); // the attacker lands on the left: its drop ships come from there
+      expect(m.spawns[1].x - m.spawns[0].x).toBeGreaterThan(Math.abs(m.spawns[1].y - m.spawns[0].y)); // the attacker lands on the left, across from the base: its drop ships come from there
       for (const z of m.zones) m.blocked.forEach((b, i) => { // no zone clips rock or water
         if (b === 1 || b === 2) expect(Math.hypot(((i % m.cols) + 0.5) * m.cell - z.x, (Math.floor(i / m.cols) + 0.5) * m.cell - z.y)).toBeGreaterThanOrEqual(z.r);
       });

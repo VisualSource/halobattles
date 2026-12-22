@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Commander, DIFFICULTY, PAD, TICK_HZ, buildView, TIME_LIMIT, cellIndex, createWorld, loadMap, popUsed, spawnSquad, step, type MapFile } from '../src/index.ts';
+import { Commander, DIFFICULTY, PAD, TICK_HZ, buildView, encodeSnap, TIME_LIMIT, cellIndex, createWorld, loadMap, popUsed, spawnSquad, step, type MapFile } from '../src/index.ts';
 
 const file = (o: Partial<MapFile> = {}): MapFile => ({
   name: 'T', width: 120, height: 80, spawns: [{ x: 10, y: 40 }, { x: 110, y: 20 }], terrain: [], cover: [],
@@ -134,6 +134,17 @@ describe('pads and turrets', () => {
     const near = cellIndex(w.map, 72, 40);
     step(w);
     expect([w.fog[0][near], w.fog[1][near]]).toEqual([1, 0]);
+  });
+
+  it("who holds a pad shows only where it's seen, like a zone", () => {
+    const w = world({ map: padMap([{ x: 60, y: 40 }]), seed: 1, armies: [[{ type: 'marine', squads: 1 }], []] }); // marines 50 m off at the spawn
+    step(w);
+    Object.assign(w.pads[0], { owner: 1, progress: -1 }); // side 1 takes it out of side 0's sight
+    step(w);
+    expect([buildView(w, 0).pads[0].owner, encodeSnap(w, [], [null, null], 1, false, 0).pads[0][0], buildView(w, 1).pads[0].owner]).toEqual([-1, -1, 1]);
+    for (const u of w.squads[0].units) Object.assign(u, { x: 45, y: 40 });
+    step(w);
+    expect(buildView(w, 0).pads[0].owner).toBe(1); // seen
   });
 
   it('a neutral building works for whoever takes it, and takes no turret', () => {

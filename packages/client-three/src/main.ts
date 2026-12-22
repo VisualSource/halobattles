@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { COVER, DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, MAPS, PAD, RAM, TURRETS, VET, dropEntry, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SnapMsg, type UnitType } from '@rts/sim';
+import { COVER, DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, MAPS, PAD, RAM, TURRETS, VET, dropEntry, rng, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SnapMsg, type UnitType } from '@rts/sim';
 import { acknowledge, playCues, setVolume, unlock, type Cue, type Sound } from './audio.ts';
 
 // Sim coordinates are (x, y) metres on the ground; three.js uses x right, y up, z = sim y.
@@ -93,7 +93,46 @@ let fogTex: THREE.DataTexture | null = null, fogMesh: THREE.Mesh | null = null;
 let shotLines: THREE.LineSegments, projMesh: THREE.InstancedMesh;
 
 /** Ground and rock colours per theme (gen.ts THEMES); hand-made maps have none and look temperate. */
+/** Props by theme (look only, the sim never sees them): trees along the rock walls, shrubs and boulders there and a few in
+ * the open; per edge cell the chance of each, and the foliage colour. */
+const PROPS: Record<string, { tree: number; shrub: number; boulder: number; leaf: string; trunk: string }> = {
+  temperate: { tree: 0.25, shrub: 0.2, boulder: 0.12, leaf: '#2e4f25', trunk: '#5a4630' },
+  snow: { tree: 0.2, shrub: 0.05, boulder: 0.15, leaf: '#3e5c50', trunk: '#4d3f33' },
+  desert: { tree: 0, shrub: 0.12, boulder: 0.25, leaf: '#8a7d4c', trunk: '#6b5536' },
+  jungle: { tree: 0.5, shrub: 0.45, boulder: 0.05, leaf: '#1c4a1b', trunk: '#4a3a26' },
+};
 const LOOK: Record<string, [string, string]> = { temperate: ['#3b4a32', '#6b6e73'], snow: ['#c9d0d8', '#7d848c'], desert: ['#c4ab7a', '#7a5640'], jungle: ['#1f3b1c', '#47523f'] };
+
+function buildProps(m: InitMsg['map'], rockColor: string): void {
+  const look = PROPS[m.theme ?? ''] ?? PROPS.temperate, r = rng([...m.id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7));
+  const keep = [...m.zones.map((z) => ({ x: z.x, y: z.y, d: z.r + 4 })), ...m.pads.map((p) => ({ x: p.x, y: p.y, d: PAD.r + 3 })), ...m.cover.map((c) => ({ x: c.x, y: c.y, d: COVER.r + 4 }))];
+  const at = (c: number, row: number) => (c < 0 || row < 0 || c >= m.cols || row >= m.rows ? 1 : m.blocked[row * m.cols + c]);
+  const trees: number[][] = [], shrubs: number[][] = [], boulders: number[][] = [];
+  for (let i = 0; i < m.blocked.length; i++) {
+    const c = i % m.cols, row = Math.floor(i / m.cols);
+    if (m.blocked[i]) continue;
+    const near = [at(c - 1, row), at(c + 1, row), at(c, row - 1), at(c, row + 1)];
+    if (near.includes(3)) continue; // a building's ground: leave it clear
+    const edge = near.includes(1), x = (c + 0.2 + r() * 0.6) * m.cell, y = (row + 0.2 + r() * 0.6) * m.cell, roll = r();
+    if (keep.some((k) => Math.hypot(k.x - x, k.y - y) < k.d)) continue;
+    const s = 0.7 + r() * 0.6, chance = edge ? 1 : 0.04; // the open: a few low things, never a tree to hide units behind
+    if (edge && roll < look.tree) trees.push([x, y, s]);
+    else if (roll < (edge ? look.tree : 0) + look.shrub * chance) shrubs.push([x, y, s]);
+    else if (roll < (edge ? look.tree : 0) + (look.shrub + look.boulder) * chance) boulders.push([x, y, s]);
+  }
+  const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+  const place = (geo: THREE.BufferGeometry, color: string, list: number[][], lift: number, sc: (s: number) => [number, number, number]) => {
+    const mesh = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color, roughness: 0.9, flatShading: true }), Math.max(list.length, 1));
+    mesh.count = list.length;
+    list.forEach(([x, y, s], k) => mesh.setMatrixAt(k, mtx.compose(new THREE.Vector3(x, lift * s, y), q.setFromAxisAngle(up, s * 17), new THREE.Vector3(...sc(s)))));
+    world.add(mesh);
+  };
+  place(new THREE.CylinderGeometry(0.25, 0.35, 2, 5), look.trunk, trees, 1, (s) => [s, s, s]);
+  place(new THREE.ConeGeometry(1.6, 4, 7), look.leaf, trees, 3.5, (s) => [s, s, s]);
+  if (m.theme === 'snow') place(new THREE.ConeGeometry(0.9, 1.6, 7), '#e8eef2', trees, 4.9, (s) => [s, s, s]); // snow on top
+  place(new THREE.IcosahedronGeometry(0.9, 0), look.leaf, shrubs, 0.5, (s) => [s * 1.2, s * 0.7, s * 1.2]);
+  place(new THREE.DodecahedronGeometry(1, 0), rockColor, boulders, 0.4, (s) => [s * 1.3, s * 0.8, s]);
+}
 
 function buildMap(m: InitMsg['map']): void {
   scene.remove(world);
@@ -113,6 +152,8 @@ function buildMap(m: InitMsg['map']): void {
     cells.forEach((i, k) => mesh.setMatrixAt(k, mtx.makeTranslation(((i % m.cols) + 0.5) * m.cell, h / 2, (Math.floor(i / m.cols) + 0.5) * m.cell)));
     world.add(mesh);
   }
+
+  buildProps(m, rockColor);
 
   // cover spots: a ring of sandbags with gaps, and a disc in the colour of whoever holds it
   const bags = new THREE.InstancedMesh(new THREE.BoxGeometry(0.9, 1, 2.2), new THREE.MeshStandardMaterial({ color: '#b09a6a', roughness: 1 }), Math.max(m.cover.length * 8, 1));

@@ -63,7 +63,7 @@ function attempt(p: Planet, t: number): MapFile | null {
   const r = rng(p.seed * 31 + t), pick = <T>(xs: T[]) => xs[Math.floor(r() * xs.length)];
   // a skirmish layout is its left half; only flipped top to bottom, so it stays mirrored left to right
   const chosen = pick(layouts[mode] as Layout[]), k = Math.floor(r() * 8);
-  const L = skirmish ? orient(mirrored(chosen), k & 2) : orient(chosen, k);
+  const L = skirmish ? orient(mirrored(chosen), k) : orient(chosen, k);
   const theme = p.theme ?? pick(Object.keys(THEMES)), defence = p.defence ?? (mode === 'stronghold' ? 2 : 1);
   const W = L.width, cols = W / CELL, rows = L.height / CELL, open = new Uint8Array(cols * rows);
   const room = new Map(L.rooms.map((rm) => [rm.id, rm])), land = L.rooms.find((rm) => rm.role === 'landing')!, base = L.rooms.find((rm) => rm.role === 'base')!;
@@ -181,6 +181,10 @@ function attempt(p: Planet, t: number): MapFile | null {
     }
   }
   if (left.zone > 0 || left.held > 0 || Math.abs(onHalf[1] - onHalf[-1]) > 1) return null; // the zones are the battle: all of them, spread, or roll again
+  // turret kinds by spot: anti-air for the one nearest the base (air goes for it), with two or more; cannons on chokes, where
+  // vehicles come through; machine guns at room mouths, against the infantry that captures
+  const guns = slots.filter((s) => s.v === 'turret'), aa = guns.length >= 2 ? guns.reduce((a, s) => (s.depth < a.depth ? s : a)) : null;
+  const kind = (s: Slot) => (s === aa ? 'flak' : s.tag === 'choke' ? 'cannon' : 'gun');
   const owner = skirmish ? 0 : 1, pads: NonNullable<MapFile['pads']> = [];
   let neutrals = 0;
   const placed: MapFile['zones'] = [];
@@ -188,7 +192,7 @@ function attempt(p: Planet, t: number): MapFile | null {
     const at = { x: s.x, y: s.y };
     if (s.v === 'zone') placed.push({ ...at, r: ZONE_R });
     else if (s.v === 'held') placed.push({ ...at, r: ZONE_R, held: 1 });
-    else if (s.v === 'turret') pads.push({ ...at, side: owner, turret: pick(['gun', 'cannon', 'flak']) });
+    else if (s.v === 'turret') pads.push({ ...at, side: owner, turret: kind(s) });
     else if (s.v === 'emplacement') pads.push({ ...at, side: owner, turret: 'emplacement', capturable: true });
     else if (s.v === 'pad') pads.push(at);
     else if (s.v === 'neutral') pads.push({ ...at, kind: neutrals++ % 2 ? 'repair' : 'sensor' });
@@ -262,13 +266,12 @@ function mirrored(L: Layout): Layout {
   return { ...L, rooms: [...L.rooms, ...twins], corridors: [...L.corridors, ...back] };
 }
 
-/** One of the 8 flips and rotations of a layout, turned so the landing is on the left: drop ships come in from the
- * attacker's own (left) edge. So 4 of the 8 come out different. */
+/** A layout as drawn, or flipped top to bottom (k & 2), turned so the landing is on the left: drop ships come in from the
+ * attacker's own (left) edge. No quarter turns: they stood the map on end, the landing at the bottom. */
 function orient(L: Layout, k: number): Layout {
-  const swap = k & 4, W = swap ? L.height : L.width, H = swap ? L.width : L.height;
-  const tf = (x: number, y: number) => { let [a, b] = swap ? [y, x] : [x, y]; if (k & 1) a = W - a; if (k & 2) b = H - b; return { x: a, y: b }; };
+  const W = L.width, H = L.height, tf = (x: number, y: number) => ({ x, y: k & 2 ? H - y : y });
   let rooms = L.rooms.map((rm) => ({ ...rm, ...tf(rm.x, rm.y), poly: rm.poly?.map(([x, y]) => { const q = tf(x, y); return [q.x, q.y]; }) }));
   const land = rooms.find((rm) => rm.role === 'landing')!, base = rooms.find((rm) => rm.role === 'base')!;
   if (land.x > base.x) rooms = rooms.map((rm) => ({ ...rm, x: W - rm.x, poly: rm.poly?.map(([x, y]) => [W - x, y]) }));
-  return { ...L, width: W, height: H, rooms };
+  return { ...L, rooms };
 }

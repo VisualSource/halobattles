@@ -10,3 +10,4 @@ export * from './match.ts';
 export * from './protocol.ts';
 export * from './ai/commander.ts';
 export * from './report.ts';
+export { rng } from './rng.ts';

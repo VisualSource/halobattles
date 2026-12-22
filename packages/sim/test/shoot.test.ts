@@ -23,12 +23,19 @@ describe('shooting', () => {
     expect(perS).toBeCloseTo(s.dps);
   });
 
+  it('a gun fires on its listed cooldown, to the tick (a 0.3 s gun fired every 0.35 s: 0.05 s steps drifted)', () => {
+    const t = UNIT_BY_ID.get('warthog')!, w = range('warthog', 'scorpion', 15), shooter = w.units[0].id, times: number[] = [];
+    for (let i = 0; i < TICK_HZ * 3; i++) { step(w); if (w.shots.some((x) => x.id === shooter)) times.push(w.tick); }
+    expect(times.length).toBeGreaterThan(3);
+    for (let i = 1; i < times.length; i++) expect((times[i] - times[i - 1]) / TICK_HZ).toBeCloseTo(t.cooldown, 9);
+  });
+
   it('a burst: n shots gap s apart, the next burst cooldown s after the first began; same dps', () => {
     const t = UNIT_BY_ID.get('rocket')!, w = range('rocket', 'scorpion', 15), shooter = w.units[0].id, times: number[] = [];
     for (let i = 0; i < TICK_HZ * 6; i++) { step(w); if (w.shots.some((x) => x.id === shooter)) times.push(w.tick); }
     const [a, b, c] = times;
     expect((b - a) / TICK_HZ).toBe(t.burst!.gap);
-    expect(Math.abs((c - a) / TICK_HZ - t.cooldown)).toBeLessThanOrEqual(1 / TICK_HZ + 1e-9); // 0.05 s steps don't add up exactly: a reload may end a tick late
+    expect((c - a) / TICK_HZ).toBeCloseTo(t.cooldown, 9);
     expect((shotDamage(t, t) * t.burst!.n) / t.cooldown).toBeCloseTo(t.dps * 0.35); // rockets vs infantry: x0.35
   });
 

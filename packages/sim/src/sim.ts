@@ -38,6 +38,7 @@ export interface World {
    * only to a side that sees it or owns (or owned) it, like an enemy unit */
   maps: [MapDef, MapDef];
   known: [Zone[], Zone[]];
+  knownPads: [Pad[], Pad[]]; // the same for pads: who holds one, its turret, its rebuild wait
   reserve: [Record<string, number>, Record<string, number>]; // squads per type waiting to land (brought, over the cap)
   orbit: [{ ships: number; units: Record<string, number> }, { ships: number; units: Record<string, number> }];
   arrivals: Arrival[]; // orbit schedule (both sides)
@@ -80,7 +81,7 @@ export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[],
     reserve: [{}, {}], orbit: [{ ships: 0, units: {} }, { ships: 0, units: {} }], arrivals: o.arrivals ?? [],
     landings: [], ships: [], shipsLost: [0, 0],
     sandbox: false, hq: [-1, -1], budget: o.budget ?? [0, 0], gens: [[], []],
-    pads: m.pads.map((p) => { const owner = p.side ?? -1; return { ...p, r: PAD.r, owner, progress: owner === 0 ? 1 : owner === 1 ? -1 : 0, gun: -1, build: null, wait: 0 }; }), garrisonT: new Map(), garrisonLeft: new Map(),
+    pads: m.pads.map((p) => { const owner = p.side ?? -1; return { ...p, r: PAD.r, owner, progress: owner === 0 ? 1 : owner === 1 ? -1 : 0, gun: -1, build: null, wait: 0 }; }), knownPads: [[], []], garrisonT: new Map(), garrisonLeft: new Map(),
   };
   for (const side of [0, 1] as Side[]) {
     const spawn = m.spawns[side], fwd = side === 0 ? 1 : -1;
@@ -622,8 +623,9 @@ function updateSquads(w: World): void {
 
 function updateUnit(w: World, u: Unit, s: Squad, dmg: Float64Array): void {
   const t = u.type, o = s.order;
-  u.cooldown = Math.max(0, u.cooldown - DT);
-  u.cooldown2 = Math.max(0, u.cooldown2 - DT);
+  // a hair of slack: 0.3 - 6 x 0.05 isn't 0 in floats, and a 0.3 s gun fired every 0.35 s (14 % of its damage lost)
+  u.cooldown = u.cooldown - DT < 1e-6 ? 0 : u.cooldown - DT;
+  u.cooldown2 = u.cooldown2 - DT < 1e-6 ? 0 : u.cooldown2 - DT;
   if (u.down > 0) { // run over: slides to a stop, then gets up
     u.down = Math.max(0, u.down - DT);
     u.vx *= 0.85; u.vy *= 0.85;
@@ -706,8 +708,7 @@ function reload(u: Unit, t: UnitType): void {
   const b = t.burst;
   if (!b) { u.cooldown = t.cooldown; return; }
   u.burst = u.burst > 0 ? u.burst - 1 : b.n - 1;
-  // gaps exact (- a hair: 0.05 s ticks don't add up exactly, and a cooldown can end a tick late, once per shot)
-  u.cooldown = u.burst > 0 ? b.gap - 1e-9 : t.cooldown - (b.n - 1) * b.gap;
+  u.cooldown = u.burst > 0 ? b.gap : t.cooldown - (b.n - 1) * b.gap;
 }
 
 /** Turns the gun (turret, or the hull of a unit standing still) towards a point. True once it is close enough to fire. */
@@ -1002,9 +1003,9 @@ function updateFog(w: World): void {
   }
   for (const z of w.zones) if (z.owner !== -1) reveal(z.owner, z.x, z.y, ZONE_SIGHT); // a held zone is an outpost: it keeps watch
   for (const p of w.pads) if (p.owner !== -1) p.kind === 'sensor' ? reveal(p.owner, p.x, p.y, SITES.sensor.r, true) : reveal(p.owner, p.x, p.y, PAD.sight);
-  for (const sd of [0, 1] as Side[]) w.zones.forEach((z, i) => {
-    const k = w.known[sd][i];
-    if (z.owner === sd || k.owner === sd || w.fog[sd][cellIndex(m, z.x, z.y)]) w.known[sd][i] = { ...z }; // yours: you hear when it's taken
+  for (const sd of [0, 1] as Side[]) for (const [all, known] of [[w.zones, w.known[sd]], [w.pads, w.knownPads[sd]]] as [(Zone | Pad)[], (Zone | Pad)[]][]) all.forEach((z, i) => {
+    const k = known[i];
+    if (!k || z.owner === sd || k.owner === sd || w.fog[sd][cellIndex(m, z.x, z.y)]) known[i] = { ...z }; // yours: you hear when it's taken
   });
 }
 

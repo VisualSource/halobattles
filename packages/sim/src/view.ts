@@ -28,8 +28,8 @@ export function buildView(w: World, side: Side): SideView {
     popCap: popCap(w.zones, side),
     buildings: w.units.filter((u) => u.alive && u.type.role === 'building' && (u.side === side || sees(w, side, u)))
       .map((u) => ({ id: u.id, squad: u.squad, typeId: u.type.id, side: u.side, x: u.x, y: u.y, hp: u.hp })),
-    pads: w.pads.map((p) => ({ x: p.x, y: p.y, kind: p.kind, capturable: p.capturable, owner: p.owner, progress: p.progress,
-      armed: p.gun >= 0 && w.units[p.gun].alive, building: p.owner === side && !!p.build && p.build.side === side, wait: p.wait / TICK_HZ })),
+    pads: w.knownPads[side].map((p) => ({ x: p.x, y: p.y, kind: p.kind, capturable: p.capturable, owner: p.owner, progress: p.progress, // as last seen
+      armed: p.gun >= 0, building: p.owner === side && !!p.build && p.build.side === side, wait: p.wait / TICK_HZ })),
     budget: w.budget[side],
   };
 }

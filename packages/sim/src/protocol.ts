@@ -106,7 +106,8 @@ export function encodeSnap(w: World, shots: Shot[], intents: [Intent | null, Int
       log: full.log.filter((l) => !l.includes(' -> ')), // shortcut: drops every zone change line, own too (the map shows those); tag log lines by side if the log matters to players
       landings: full.landings.filter((l) => l[2] === viewSide || seen(l[0], l[1])),
       econ: full.econ.map((e, sd) => (sd === viewSide ? e : [-1, -1, -1])), // the cap would count the enemy's zones
-      pads: full.pads.map((p) => (p[0] === viewSide ? p : [p[0], p[1], p[2], -1, -1, p[5]])), // who holds a pad is public, what they build isn't
+      // the enemy's and neutral pads as last seen, like zones; what the enemy builds stays hidden
+      pads: full.pads.map((p, i) => { const k = w.knownPads[viewSide][i]; return p[0] === viewSide ? p : [k.owner, r2(k.progress), k.gun, -1, -1, r2(k.wait / TICK_HZ)]; }),
       pools: full.pools.map((p, sd) => (sd === viewSide ? p : null)),
       ships: full.ships.filter((s) => s[3] === viewSide || sees(w, viewSide, { type: DROP_SHIP, x: s[1], y: s[2] })),
       fog: viewSide === 0 ? [full.fog[0], ''] : ['', full.fog[1]],
