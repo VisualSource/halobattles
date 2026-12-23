@@ -1,10 +1,11 @@
-import { popUsed, sees, type World } from './sim.ts';
+import { exposed, popUsed, sees, type World } from './sim.ts';
 import { TICK_HZ, popCap } from './data.ts';
 import type { Side, SideView } from './types.ts';
 
 
 /** Fog-filtered copy of what one side knows. Bots get nothing else. */
 export function buildView(w: World, side: Side): SideView {
+  const known = exposed(w, (1 - side) as Side); // mop-up: the bot knows where the last of them are, to hunt them down
   return {
     tick: w.tick,
     side,
@@ -17,7 +18,7 @@ export function buildView(w: World, side: Side): SideView {
       hpFrac: s.hpFrac, order: { ...s.order }, state: s.state, deploy: s.deploy, abilityT: s.abilityT, dashing: s.dashT > 0, cover: s.cover,
     })),
     enemies: w.units
-      .filter((u) => u.alive && u.side !== side && u.type.role !== 'building' && sees(w, side, u))
+      .filter((u) => u.alive && u.side !== side && u.type.role !== 'building' && (known || sees(w, side, u)))
       .map((u) => ({ id: u.id, squad: u.squad, typeId: u.type.id, x: u.x, y: u.y, hp: u.hp })),
     enemyRoster: { ...w.roster[1 - side] },
     enemyKills: { ...w.kills[side] },

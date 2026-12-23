@@ -39,12 +39,12 @@
     {"type": "hq", "side": 1, "x": 456, "y": 150},
     {"type": "depot", "side": 1, "name": "north of the base", "x": 400, "y": 60},
     {"type": "barracks", "side": 1, "name": "works yard", "x": 460, "y": 300},
-    {"type": "generator", "side": 1, "name": "works yard, south", "x": 420, "y": 372}
+    {"type": "generator", "side": 1, "name": "works yard, south", "x": 420, "y": 372},
+    {"type": "cannon", "side": 1, "name": "north gate", "x": 380, "y": 96},
+    {"type": "gun", "side": 1, "name": "south gate", "x": 380, "y": 256},
+    {"type": "flak", "side": 1, "name": "by the headquarters", "x": 430, "y": 120}
   ],
   "pads": [
-    {"name": "north gate", "x": 380, "y": 96, "side": 1, "turret": "cannon"},
-    {"name": "south gate", "x": 380, "y": 256, "side": 1, "turret": "gun"},
-    {"name": "by the headquarters", "x": 430, "y": 120, "side": 1, "turret": "flak"},
     {"name": "emplacement over the north field: take it and it fires for you", "x": 230, "y": 118, "side": 1, "turret": "emplacement", "capturable": true},
     {"name": "empty, by the landing zone", "x": 96, "y": 150},
     {"name": "empty, south field", "x": 280, "y": 250},

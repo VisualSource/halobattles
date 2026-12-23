@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
-import { COVER, DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, MAPS, PAD, RAM, TURRETS, VET, dropEntry, rng, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SnapMsg, type UnitType } from '@rts/sim';
+import { COVER, DEPLOY_STATES, DROP_CAP, DROP_SHIP, LAND_S, MAPS, PAD, RAM, TURRETS, VET, dropEntry, rng, unpackBits, type ClientMsg, type Command, type InitMsg, type ServerMsg, type Side, type SideForces, type SnapMsg, type UnitType } from '@rts/sim';
+import { drawOverview, fieldNote, forcesEditor, forcesHead, readForces } from './overview.ts';
 import { acknowledge, playCues, setVolume, unlock, type Cue, type Sound } from './audio.ts';
 
 // Sim coordinates are (x, y) metres on the ground; three.js uses x right, y up, z = sim y.
@@ -92,7 +93,6 @@ let padSel = -1; // the own pad whose build buttons show
 let fogTex: THREE.DataTexture | null = null, fogMesh: THREE.Mesh | null = null;
 let shotLines: THREE.LineSegments, projMesh: THREE.InstancedMesh;
 
-/** Ground and rock colours per theme (gen.ts THEMES); hand-made maps have none and look temperate. */
 /** Props by theme (look only, the sim never sees them): trees along the rock walls, shrubs and boulders there and a few in
  * the open; per edge cell the chance of each, and the foliage colour. */
 const PROPS: Record<string, { tree: number; shrub: number; boulder: number; leaf: string; trunk: string }> = {
@@ -101,6 +101,7 @@ const PROPS: Record<string, { tree: number; shrub: number; boulder: number; leaf
   desert: { tree: 0, shrub: 0.12, boulder: 0.25, leaf: '#8a7d4c', trunk: '#6b5536' },
   jungle: { tree: 0.5, shrub: 0.45, boulder: 0.05, leaf: '#1c4a1b', trunk: '#4a3a26' },
 };
+/** Ground and rock colours per theme (gen.ts THEMES); hand-made maps have none and look temperate. */
 const LOOK: Record<string, [string, string]> = { temperate: ['#3b4a32', '#6b6e73'], snow: ['#c9d0d8', '#7d848c'], desert: ['#c4ab7a', '#7a5640'], jungle: ['#1f3b1c', '#47523f'] };
 
 function buildProps(m: InitMsg['map'], rockColor: string): void {
@@ -247,14 +248,55 @@ function connect(): void {
       const pickMap = $('map') as HTMLSelectElement;
       if (![...pickMap.options].some((o) => o.value === msg.map.id)) pickMap.add(new Option(`${msg.map.name} (${msg.map.id})`, msg.map.id), pickMap.options.length - 3);
       pickMap.value = msg.map.id;
+      ($('mapid') as HTMLInputElement).value = msg.map.id;
       for (const t of msg.types) loadModel(t.model);
       buildMap(msg.map);
-    } else if (msg.t === 'role') onRole(msg.side, msg.players, msg.sandbox);
+    } else if (msg.t === 'role') {
+      askNote = msg.ask ?? '';
+      forces = msg.forces ?? [null, null]; custom = msg.custom ?? [false, false];
+      if (setupOn && !msg.setup && msg.side >= 0 && !msg.sandbox) armyFocus = { side: msg.side, dist: 90 }; // the battle opens on your army
+      setupOn = !!msg.setup;
+      $('setup').style.display = setupOn ? 'flex' : 'none'; // the overview is for before a battle only
+      document.querySelector('aside')!.style.display = setupOn ? 'none' : '';
+      pvp = !!msg.pvp;
+      for (const b of document.querySelectorAll<HTMLButtonElement>('#speeds button, #sandbox')) b.disabled = pvp; // PvP: the server refuses them
+      const key = JSON.stringify([msg.side, msg.players, msg.sandbox]);
+      if (key !== roleKey) { roleKey = key; onRole(msg.side, msg.players, msg.sandbox); } // a PvP request alone keeps the selection
+    }
     else if (msg.t === 'report') showReport(msg.id, msg.text);
     else { prev = cur; cur = msg; curAt = performance.now(); onSnap(msg); }
   };
   ws.onclose = () => setTimeout(connect, 1000);
 }
+let askNote = '', pvp = false, roleKey = '', setupOn = false, forcesKey = '';
+let forces: (SideForces | null)[] = [null, null], custom = [false, false];
+/** The setup screen: map overview, forces, and who's waiting on whom. */
+function drawSetup(): void {
+  if (!setupOn || !init) return;
+  drawOverview($('overview') as HTMLCanvasElement, init, cur, LOOK[init.map.theme ?? ''] ?? LOOK.temperate);
+  const key = JSON.stringify([forces, custom, mySide, pvp, sandbox, init.map.id, init.seed]);
+  if (key !== forcesKey) { // rebuild the editors only when what they hold changes: typing survives the snapshots
+    forcesKey = key;
+    $('forces').innerHTML = sandbox ? '<div class="muted">Sandbox: no armies; spawn what you like.</div>'
+      : [0, 1].map((sd) => `<div class="side s${sd}"><div id="fhead${sd}"></div>${forcesEditor(init!, forces[sd], sd, !pvp || mySide === sd, custom[sd])}</div>`).join('');
+  }
+  for (const sd of [0, 1]) {
+    const head = document.getElementById(`fhead${sd}`), note = document.querySelector<HTMLElement>(`[data-note="${sd}"]`);
+    if (head) head.innerHTML = forcesHead(init, cur, mySide, sd);
+    const cap = cur?.econ[sd]?.[1] ?? -1;
+    if (note && cap >= 0) note.textContent = fieldNote(init, readForces($('forces'), sd, init.map.zones.length > 0), init.map.zones.length ? cap : Infinity);
+  }
+  $('maptitle').textContent = `${init.map.name} · seed ${init.seed}`;
+  $('setupnote').textContent = askNote ? `${askNote}: press the same to agree` : pvp ? 'PvP: the battle starts when both players press Start' : '';
+}
+$('begin').onclick = () => send({ t: 'begin' });
+$('forces').onclick = (e) => {
+  const b = (e.target as HTMLElement).closest<HTMLElement>('[data-apply], [data-default]');
+  if (!b || !init) return;
+  const sd = Number(b.dataset.apply ?? b.dataset.default) as Side;
+  send({ t: 'forces', side: sd, forces: b.dataset.apply !== undefined ? readForces($('forces'), sd, init.map.zones.length > 0) : null });
+};
+addEventListener('resize', drawSetup);
 const send = (msg: ClientMsg) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(msg));
 
 // battle report at the end of a match; stays up across the restart until rated or closed
@@ -286,21 +328,30 @@ $('map').onchange = (e) => { // the two "new" entries roll a planet seed: the sa
   const v = (e.target as HTMLSelectElement).value;
   send({ t: 'restart', seed: init?.seed, map: ['planet', 'stronghold', 'skirmish'].includes(v) ? `${v}:${Math.floor(Math.random() * 1e6)}` : v });
 };
+$('mapid').onkeydown = (e) => { // type a map id: a map name, or planet|stronghold|skirmish:<seed>[:<defence 0-2>]
+  if (e.key === 'Enter') send({ t: 'restart', seed: init?.seed, map: ($('mapid') as HTMLInputElement).value.trim() });
+};
 $('restart').onclick = () => send({ t: 'restart', seed: init?.seed });
 $('next').onclick = () => send({ t: 'restart', seed: (init?.seed ?? 0) + 1 });
 const setFog = (f: number) => { fogSide = f; for (const b of document.querySelectorAll<HTMLElement>('[data-fog]')) b.classList.toggle('on', Number(b.dataset.fog) === f); };
 for (const b of document.querySelectorAll<HTMLElement>('[data-fog]')) b.onclick = () => setFog(Number(b.dataset.fog));
 setFog(fogSide); // reflect ?fog= in the buttons
 addEventListener('keydown', (e) => {
-  if (e.target instanceof HTMLInputElement) return; // typing a report note isn't a hotkey
+  if (e.target instanceof HTMLInputElement || setupOn) return; // typing a report note isn't a hotkey, and nothing runs in setup
   if (e.key === ' ') { e.preventDefault(); send({ t: 'pause', v: !cur?.paused }); }
   if ((e.key === 'f' || e.key === 'F') && mySide < 0) setFog(fogSide === 1 ? -1 : fogSide + 1); // players only get their own fog
 });
 
 let armyFocus: { side: number; dist: number } | null = null;
 
+let exposedAt = -1e9;
 function onSnap(m: SnapMsg): void {
   if (!init) return;
+  drawSetup();
+  if (m.exposed?.length && m.tick - exposedAt >= 3 * 20) { // mop-up: where the enemy's last squads are, every 3 s (seeing them is still up to you)
+    exposedAt = m.tick;
+    for (const [x, y] of m.exposed) ping(x, y, `#${SIDE_COLOR[1 - mySide].getHexString()}`);
+  }
   updateBuyBar(m);
   if (armyFocus) {
     const us = m.units.filter((u) => u[2] === armyFocus!.side);
@@ -315,7 +366,7 @@ function onSnap(m: SnapMsg): void {
   for (const b of $('speeds').children) (b as HTMLElement).classList.toggle('on', Number((b as HTMLElement).dataset.speed) === m.speed);
   $('pause').textContent = m.paused ? 'Resume' : 'Pause';
   const t = (m.tick / 20).toFixed(1);
-  $('status').textContent = m.winner !== null ? (m.winner === -1 ? `Draw at ${t}s` : `Side ${m.winner} wins at ${t}s`) : `${t}s${m.stalled ? ' — STALLED' : ''}${m.paused ? ' — paused' : ''}`;
+  $('status').textContent = m.winner !== null ? (m.winner === -1 ? `Draw at ${t}s` : `Side ${m.winner} wins at ${t}s`) : `${t}s${m.stalled ? ' — STALLED' : ''}${m.paused ? ' — paused' : ''}${pvp ? ' — PvP' : ''}${askNote ? ` — ${askNote} (press the same to agree)` : ''}`;
   for (const side of [0, 1]) {
     const it = m.intents[side], [pop, cap] = m.econ[side] ?? [0, 0];
     $(`side${side}`).innerHTML = `<b>Side ${side}</b> · ${m.units.filter((u) => u[2] === side).length} units` +
@@ -575,9 +626,9 @@ function onRole(side: number, players: [string, string], sb = false): void {
   $('spawn').style.display = sb ? 'flex' : 'none';
   setMode('');
   $('help').textContent = sb
-    ? 'SANDBOX: pick a side + unit below, left-click the ground to place (stays armed; right-click/Esc stops) · select and order either side · A attack-move · G ability at the cursor · H hold · R retreat · D deploy · W/S/arrows pan · Q/E rotate · wheel zoom'
+    ? 'SANDBOX: pick a side + unit below, left-click the ground to place (stays armed; right-click/Esc stops) · select and order either side · A attack-move · R ability at the cursor (artillery: lock down / pack up) · H hold · W/S/arrows pan · Q/E rotate · wheel zoom'
     : side >= 0
-    ? 'Left: select (drag = box, Shift = add) · Right: move / attack enemy / infantry into sandbags, and out again · A then left-click: attack-move · G ability at the cursor (yellow bar = ready) · chevrons = veteran (stronger) · H hold · R retreat · D deploy/pack artillery · Esc clear · W/S/arrows pan · Q/E rotate · wheel zoom · middle-drag pan'
+    ? 'Left: select (drag = box, Shift = add) · Right: move / attack enemy / infantry into sandbags, and out again · A then left-click: attack-move · R ability at the cursor (yellow bar = ready; artillery: lock down / pack up, and a group move leaves it locked) · chevrons = veteran (stronger) · H hold · Esc clear · W/S/arrows pan · Q/E rotate · wheel zoom · middle-drag pan'
     : 'Drag: pan · right-drag: rotate · wheel: zoom · Space: pause · ring under a unit = team (dimmer = hurt) · bar = squad health, chevrons = veteran';
   buildBuyBar();
   buildSpawnBar();
@@ -609,6 +660,10 @@ for (const sel of document.querySelectorAll<HTMLSelectElement>('[data-diff]')) s
 
 function command(c: Omit<Command, 'side'>, side = mySide): void {
   if (!controllable(side) || side < 0) return;
+  if (c.kind === 'move' || c.kind === 'attackMove') { // locked-down artillery stays put under a group order (as the bot does); ordered alone, it packs up and goes
+    const locked = new Set(cur?.squads.filter((s) => c.squads.includes(s[0]) && ['deployed', 'deploying'].includes(DEPLOY_STATES[s[9]])).map((s) => s[0]));
+    if (locked.size < c.squads.length) c = { ...c, squads: c.squads.filter((id) => !locked.has(id)) };
+  }
   send({ t: 'command', cmd: { ...c, side: side as 0 | 1 } });
   const lead = cur?.squads.find((s) => s[0] === c.squads[0]);
   if (lead) acknowledge(c.kind === 'attack' || c.kind === 'attackMove' || c.kind === 'ability', init!.types[lead[8]].cls !== 'infantry');
@@ -745,7 +800,7 @@ addEventListener('pointermove', (e) => {
     return;
   }
   if (!o) { tip.style.display = 'none'; return; }
-  tip.innerHTML = `<b style="color:#${SIDE_COLOR[o.side].getHexString()}">${o.type.name}</b> · ${o.type.cls}, ${CLASS_HINT[o.type.cls]}` + (ROLE_HINT[o.type.role] ? `<br>${ROLE_HINT[o.type.role]}` : '') + (o.type.ability ? `<br>G: ${o.type.ability.name}, every ${o.type.ability.cooldown} s` : '') + vetTip(o.squad);
+  tip.innerHTML = `<b style="color:#${SIDE_COLOR[o.side].getHexString()}">${o.type.name}</b> · ${o.type.cls}, ${CLASS_HINT[o.type.cls]}` + (ROLE_HINT[o.type.role] ? `<br>${ROLE_HINT[o.type.role]}` : '') + (o.type.ability ? `<br>R: ${o.type.ability.name}, every ${o.type.ability.cooldown} s` : o.type.deployTime ? '<br>R: lock down / pack up' : '') + vetTip(o.squad);
   Object.assign(tip.style, { display: 'block', left: `${e.clientX + 14}px`, top: `${e.clientY + 14}px` });
 });
 
@@ -766,7 +821,7 @@ canvas.addEventListener('pointerdown', (e) => {
       return;
     }
     const g0 = groundAt(e.clientX, e.clientY), pad = g0 ? init?.map.pads.findIndex((p) => Math.abs(p.x - g0.x) <= PAD.half + 1 && Math.abs(p.y - g0.y) <= PAD.half + 1) ?? -1 : -1;
-    if (pad >= 0 && cur?.pads[pad][0] === mySide && !sandbox && !init?.map.pads[pad].kind) { padSel = pad; refreshBar(true); return; } // own pad: its build buttons
+    if (pad >= 0 && cur?.pads[pad][0] === mySide && !sandbox && !init?.map.pads[pad].kind && !init?.map.pads[pad].capturable) { padSel = pad; refreshBar(true); return; } // own pad: its build buttons
     if (sandbox && spawnType) { // place a squad, stay armed for the next one
       const g = groundAt(e.clientX, e.clientY);
       if (g) { send({ t: 'spawn', side: spawnSide, typeId: spawnType, x: g.x, y: g.y }); ping(g.x, g.y, `#${SIDE_COLOR[spawnSide].getHexString()}`); }
@@ -834,21 +889,16 @@ addEventListener('keydown', (e) => {
   if (!selected.size) return;
   if (k === 'a') { armed = true; setMode('Attack-move: left-click a spot (Esc cancels)'); }
   else if (k === 'h') for (const [sd, ids] of selectionBySide()) command({ squads: ids, kind: 'hold' }, sd);
-  else if (k === 'r') for (const [sd, ids] of selectionBySide()) command({ squads: ids, kind: 'retreat' }, sd);
-  else if (k === 'g' && !e.repeat) { // ability: every selected squad that has one ready uses it on the spot under the cursor
+  else if (k === 'r' && !e.repeat) { // the ability key, the same for every unit: artillery locks down / packs up, the rest fire theirs at the cursor
     const g = groundAt(mouse.x, mouse.y);
     let any = false;
     for (const [sd, ids] of selectionBySide()) {
-      const ready = cur?.squads.filter((s) => ids.includes(s[0]) && s[11] === 0).map((s) => s[0]) ?? [];
+      const sel = cur?.squads.filter((s) => ids.includes(s[0])) ?? [], deps = sel.filter((s) => init!.types[s[8]].deployTime > 0);
+      if (deps.length) command({ squads: deps.map((s) => s[0]), kind: 'deploy', deploy: deps.some((s) => DEPLOY_STATES[s[9]] === 'mobile') }, sd);
+      const ready = sel.filter((s) => s[11] === 0).map((s) => s[0]);
       if (g && ready.length) { command({ squads: ready, kind: 'ability', x: g.x, y: g.y }, sd); any = true; }
     }
     if (g && any) ping(g.x, g.y, '#ffd23c');
-  }
-  else if (k === 'd') { // deploy if any selected artillery is mobile, else pack up (per side)
-    for (const [sd, ids] of selectionBySide()) {
-      const deps = cur?.squads.filter((s) => ids.includes(s[0]) && init!.types[s[8]].deployTime > 0) ?? [];
-      if (deps.length) command({ squads: deps.map((s) => s[0]), kind: 'deploy', deploy: deps.some((s) => DEPLOY_STATES[s[9]] === 'mobile') }, sd);
-    }
   }
 });
 addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));

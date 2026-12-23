@@ -185,21 +185,22 @@ function attempt(p: Planet, t: number): MapFile | null {
   // vehicles come through; machine guns at room mouths, against the infantry that captures
   const guns = slots.filter((s) => s.v === 'turret'), aa = guns.length >= 2 ? guns.reduce((a, s) => (s.depth < a.depth ? s : a)) : null;
   const kind = (s: Slot) => (s === aa ? 'flak' : s.tag === 'choke' ? 'cannon' : 'gun');
-  const owner = skirmish ? 0 : 1, pads: NonNullable<MapFile['pads']> = [];
+  const owner = skirmish ? 0 : 1, pads: NonNullable<MapFile['pads']> = [], towers: typeof buildings = [];
   let neutrals = 0;
   const placed: MapFile['zones'] = [];
   for (const s of slots) {
     const at = { x: s.x, y: s.y };
     if (s.v === 'zone') placed.push({ ...at, r: ZONE_R });
     else if (s.v === 'held') placed.push({ ...at, r: ZONE_R, held: 1 });
-    else if (s.v === 'turret') pads.push({ ...at, side: owner, turret: kind(s) });
+    else if (s.v === 'turret') towers.push({ ...at, type: kind(s), side: owner }); // a base turret (EaW): standing from the start, gone once destroyed
     else if (s.v === 'emplacement') pads.push({ ...at, side: owner, turret: 'emplacement', capturable: true });
-    else if (s.v === 'pad') pads.push(at);
+    else if (s.v === 'pad') pads.push(skirmish ? at : { ...at, side: 1 }); // empty: a skirmish side captures it first; a defender holds its own
     else if (s.v === 'neutral') pads.push({ ...at, kind: neutrals++ % 2 ? 'repair' : 'sensor' });
   }
-  const allPads = both(pads);
+  const allPads = both(pads), allTowers = both(towers);
+  buildings.push(...allTowers);
   // a forward start: on the attacker's half, out of reach of the defender's turrets
-  if (starts) for (const z of placed) if (z.held === undefined && depthAt(cellOf(z.x, z.y)) >= 0.55 && !allPads.some((q) => q.side === 1 && near(q, z, 70))) z.start = true;
+  if (starts) for (const z of placed) if (z.held === undefined && depthAt(cellOf(z.x, z.y)) >= 0.55 && ![...allPads, ...allTowers].some((q) => q.side === 1 && near(q, z, 70))) z.start = true;
   zones.push(...both(placed));
   // cover (EaW): two sandbag rings just outside each contested zone's edge, on the first clear spots from its flanks round
   // to the front and back; clear of rock, pads and buildings

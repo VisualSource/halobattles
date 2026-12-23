@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DIFFICULTY, MAPS, Recorder, UNIT_BY_ID, cellIndex, createMatch, createWorld, runMatch, step, tickMatch, type World } from '../src/index.ts';
+import { DIFFICULTY, MAPS, Recorder, UNIT_BY_ID, buildView, encodeSnap, cellIndex, createMatch, createWorld, runMatch, step, tickMatch, type World } from '../src/index.ts';
 
 /** Two cost-equal forces of one type each, ordered to attack-move at each other. No bots. */
 function duel(a: string, b: string, budget = 3000): World {
@@ -105,12 +105,13 @@ describe('regrouping', () => {
   }, 30_000);
 });
 
-it('the last squads of a beaten side show through the fog, not before', () => {
+it('the last squads of a beaten side are known to the enemy (bot view, player pings), not before, and never seen through fog', () => {
   const w = createWorld({ map: MAPS.large(), seed: 1, armies: [[{ type: 'marine', squads: 1 }], [{ type: 'marine', squads: 6 }]] });
   const foes = w.squads.filter((s) => s.side === 1), seen = () => foes.filter((s) => s.alive && w.fog[0][cellIndex(w.map, s.units[0].x, s.units[0].y)] === 1).length;
+  const known = () => [buildView(w, 0).enemies.length > 0, (encodeSnap(w, [], [null, null], 1, false, 0).exposed ?? []).length];
   const kill = (n: number) => { for (const s of foes.slice(0, n)) for (const u of s.units) { u.alive = false; u.hp = 0; } step(w); step(w); };
   kill(4);
-  expect(seen()).toBe(0); // 2 of 6 left: still hidden
+  expect([seen(), ...known()]).toEqual([0, false, 0]); // 2 of 6 left: still hidden
   kill(5);
-  expect(seen()).toBe(1); // 1 of 6 left
+  expect([seen(), ...known()]).toEqual([0, true, 1]); // 1 of 6 left: located, but not in sight (nobody can shoot it from afar)
 });

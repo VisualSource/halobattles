@@ -74,7 +74,7 @@ export interface MapDef {
 }
 
 /** A turret pad. `turret`: one stands on it at the start (needs `side`). `capturable`: taking the pad takes its turret too (an
- * emplacement); otherwise the turret has to be destroyed before the pad can be taken. `kind`: a neutral building on it instead of a
+ * emplacement, never rebuilt once it falls); otherwise the turret has to be destroyed before the pad can be taken. `kind`: a neutral building on it instead of a
  * turret (data.ts SITES): it can't be destroyed or built on, and works for whoever holds it. */
 export interface PadDef { x: number; y: number; side?: Side; turret?: string; capturable?: boolean; kind?: 'sensor' | 'repair' }
 
@@ -87,7 +87,7 @@ export interface BuildingDef { type: string; side: Side; x: number; y: number }
 
 /** A capture zone (base site). `home` is a side's main zone: it starts with it, and it's worth more cap. `held`: an ordinary zone a side starts with. */
 /** start: side 0 may land here; one such zone, picked by the match's seed, becomes its home (generated assaults: the defender can't plan for it). */
-export interface ZoneDef { x: number; y: number; r: number; home?: Side; held?: Side; start?: boolean }
+export interface ZoneDef { x: number; y: number; r: number; home?: Side; held?: Side; start?: boolean; name?: string }
 
 /** Zone state. progress runs -1 (side 1 owns) .. 0 (neutral) .. +1 (side 0 owns). Public to both sides. */
 export interface Zone extends ZoneDef { owner: Side | -1; progress: number }
@@ -177,6 +177,10 @@ export interface Projectile {
 export interface Shot { x1: number; y1: number; x2: number; y2: number; side: Side; fx?: 1 | 2 | 3; r?: number; id?: number }
 
 export interface ArmySpec { type: string; squads: number }
+
+/** A side's forces as the setup screen edits them, squads per type: on the field (over the cap they wait in reserve), in
+ * reserve, and one wave arriving in orbit (`at` s, `ships` drop ships to bring ground units down). */
+export interface SideForces { field: Record<string, number>; reserve: Record<string, number>; orbit: { at: number; ships: number; units: Record<string, number> } | null }
 
 export interface SquadView {
   id: number;

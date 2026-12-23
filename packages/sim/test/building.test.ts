@@ -36,6 +36,18 @@ describe('buildings', () => {
     }
   });
 
+  it('with both headquarters standing and zones even, zone time breaks the tie, then damage', () => {
+    const both = file({ buildings: [{ type: 'hq', side: 1, x: 100, y: 50 }, { type: 'hq', side: 0, x: 20, y: 60 }] });
+    for (const [ticks, dealt, winner] of [[[5, 9], [100, 0], 1], [[9, 9], [100, 0], 0], [[9, 9], [0, 0], -1]] as const) {
+      const w = createWorld({ map: loadMap('t', both), seed: 1, armies: [[{ type: 'marine', squads: 1 }], [{ type: 'marine', squads: 1 }]] });
+      w.zones.forEach((z, i) => { z.owner = ([0, 1, -1] as const)[i]; });
+      w.zoneTicks = [...ticks]; w.damageDealt = [...dealt];
+      w.tick = TIME_LIMIT * TICK_HZ - 1;
+      step(w);
+      expect(w.winner).toBe(winner);
+    }
+  });
+
   it('two spent sides are judged at once, as at the time limit', () => {
     const w = createWorld({ map: loadMap('t', file({ buildings: [{ type: 'hq', side: 1, x: 100, y: 50 }, { type: 'hq', side: 0, x: 20, y: 60 }] })), seed: 1, armies: [[], []] });
     w.zones.forEach((z, i) => { z.owner = ([0, 0, 1] as const)[i]; });
@@ -114,6 +126,25 @@ describe('pads and turrets', () => {
     w.units.find((u) => u.type.id === 'generator')!.alive = false;
     run(w, 5);
     expect(men.units.every((u) => u.hp === u.type.hp)).toBe(true);
+  });
+
+  it('an emplacement that falls is gone for good: its pad takes no builds', () => {
+    const w = world({ map: padMap([{ x: 60, y: 40, side: 0, turret: 'emplacement', capturable: true }]), seed: 1, armies: [[], []] });
+    w.budget[0] = 1000;
+    w.units[w.pads[0].gun].alive = false;
+    run(w, PAD.rebuildS + 1);
+    step(w, [{ side: 0, squads: [], kind: 'build', target: 0, typeId: 'gun' }]);
+    expect([w.pads[0].build, w.budget[0]]).toEqual([null, 1000]);
+  });
+
+  it('turrets kill but never become veterans', () => {
+    const w = world({ map: padMap([{ x: 60, y: 40, side: 1, turret: 'gun' }]), seed: 1, armies: [[{ type: 'marine', squads: 1 }], []] });
+    const men = w.squads[0], gun = w.squads.find((s) => s.type.id === 'gun')!;
+    step(w, [{ side: 0, squads: [men.id], kind: 'hold', x: 50, y: 40 }]);
+    for (const u of men.units) { u.x = 50; u.y = 40 + (u.id % 5) - 2; }
+    men.stance = 'holdFire';
+    run(w, 60);
+    expect([men.alive, gun.xp, gun.level]).toEqual([false, 0, 0]);
   });
 
   it("a turret's pad can't be taken while it stands; an emplacement is taken with its pad", () => {

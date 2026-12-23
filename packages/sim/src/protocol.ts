@@ -1,8 +1,8 @@
 import type { Intent } from './ai/commander.ts';
 import { BUILDINGS, DROP_SHIP, TICK_HZ, UNIT_TYPES, popCap } from './data.ts';
 import type { World } from './sim.ts';
-import { popUsed, sees, visible } from './sim.ts';
-import type { Command, PadDef, Projectile, Shot, Side, UnitType, ZoneDef } from './types.ts';
+import { exposed, popUsed, sees, visible } from './sim.ts';
+import type { BuildingDef, Command, PadDef, SideForces, Projectile, Shot, Side, UnitType, ZoneDef } from './types.ts';
 
 // Renderer-agnostic wire format. JSON for now.
 // shortcut: full snapshots each broadcast; switch to per-side deltas + binary when unit counts or remote play need it.
@@ -14,8 +14,10 @@ export const DEPLOY_STATES = ['mobile', 'deploying', 'deployed', 'packing'] as c
 export interface InitMsg {
   t: 'init';
   seed: number;
-  map: { id: string; name: string; width: number; height: number; cell: number; cols: number; rows: number; blocked: number[]; spawns: { x: number; y: number }[]; zones: ZoneDef[]; cover: { x: number; y: number }[]; pads: PadDef[]; theme?: string };
+  map: { id: string; name: string; width: number; height: number; cell: number; cols: number; rows: number; blocked: number[]; spawns: { x: number; y: number }[]; zones: ZoneDef[]; cover: { x: number; y: number }[]; pads: PadDef[]; buildings: BuildingDef[]; theme?: string };
   types: UnitType[];
+  /** starting units per type and side: public pre-battle info (the setup screen) */
+  roster: [Record<string, number>, Record<string, number>];
   bots: [string, string];
 }
 
@@ -47,13 +49,18 @@ export interface SnapMsg {
   ships: number[][];
   /** per side: visibility bitset (cell i = bit i), base64 */
   fog: [string, string];
+  /** mop-up: where the enemy's last squads are once it's down to its last stand ([x, y]; a player's view only) */
+  exposed?: number[][];
   winner: number | null;
   stalled: boolean;
   log: string[];
 }
 
 /** Which side this connection controls (-1 = spectator) and who is playing what. */
-export interface RoleMsg { t: 'role'; side: Side | -1; players: [string, string]; sandbox: boolean }
+/** setup: the match is built but waits for 'begin' (nothing moves); pvp: a human on each side (speed locked, pause and restart need both); ask: a request waiting on the other player */
+export interface RoleMsg { t: 'role'; side: Side | -1; players: [string, string]; sandbox: boolean; pvp?: boolean; ask?: string | null; setup?: boolean;
+  /** each side's forces for the setup editor (null: hidden, the PvP opponent's); custom: edited, not the map's default */
+  forces?: (SideForces | null)[]; custom?: [boolean, boolean] }
 
 /** End of a match: the battle report's summary; `id` names the saved report a rating goes to. */
 export interface ReportMsg { t: 'report'; id: string; text: string }
@@ -64,6 +71,8 @@ export type ClientMsg =
   | { t: 'speed'; v: number }
   | { t: 'pause'; v: boolean }
   | { t: 'restart'; seed?: number; map?: string } // map: a name in MAPS, kept for later restarts
+  | { t: 'forces'; side: Side; forces: SideForces | null } // setup only: a side's field, reserve and orbit (null: the map's default)
+  | { t: 'begin' } // setup is done: start the battle (PvP: once both players ask)
   | { t: 'join'; side: Side | -1 } // take a side (its bot stops) or go back to spectating
   | { t: 'command'; cmd: Command } // only for the side you control; validated by the sim like a bot's
   | { t: 'difficulty'; side: Side; level: 'easy' | 'normal' | 'hard' }
@@ -80,7 +89,8 @@ export function encodeInit(w: World, bots: [string, string], viewSide: Side | -1
   const m = viewSide === -1 ? w.map : w.maps[viewSide];
   return {
     t: 'init', seed: w.seed, types: TYPES, bots,
-    map: { id: m.id, name: m.name, width: m.width, height: m.height, cell: m.cell, cols: m.cols, rows: m.rows, blocked: [...m.blocked], spawns: m.spawns, zones: m.zones, cover: m.cover, pads: m.pads, theme: m.theme },
+    map: { id: m.id, name: m.name, width: m.width, height: m.height, cell: m.cell, cols: m.cols, rows: m.rows, blocked: [...m.blocked], spawns: m.spawns, zones: m.zones, cover: m.cover, pads: m.pads, buildings: m.buildings, theme: m.theme },
+    roster: w.roster,
   };
 }
 
@@ -109,6 +119,7 @@ export function encodeSnap(w: World, shots: Shot[], intents: [Intent | null, Int
       // the enemy's and neutral pads as last seen, like zones; what the enemy builds stays hidden
       pads: full.pads.map((p, i) => { const k = w.knownPads[viewSide][i]; return p[0] === viewSide ? p : [k.owner, r2(k.progress), k.gun, -1, -1, r2(k.wait / TICK_HZ)]; }),
       pools: full.pools.map((p, sd) => (sd === viewSide ? p : null)),
+      exposed: exposed(w, (1 - viewSide) as Side) ? w.squads.filter((s) => s.alive && s.side !== viewSide && s.type.role !== 'building').map((s) => [Math.round(s.cx), Math.round(s.cy)]) : [],
       ships: full.ships.filter((s) => s[3] === viewSide || sees(w, viewSide, { type: DROP_SHIP, x: s[1], y: s[2] })),
       fog: viewSide === 0 ? [full.fog[0], ''] : ['', full.fog[1]],
     };

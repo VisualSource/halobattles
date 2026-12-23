@@ -79,7 +79,7 @@ export const TURRETS = ['gun', 'cannon', 'flak']; // what a pad can build
 export const SITES = { sensor: { name: 'Sensor tower', r: 70 }, repair: { name: 'Repair station', r: 20, rate: 0.03 } };
 // capture radius; half its width; a new turret, switching one to another kind; s to build (HW, EaW: it goes up where you see it); s
 // after a turret on it falls before another can be ordered (EaW); m a held pad sees
-export const PAD = { r: 10, half: 2.5, cost: 400, change: 200, buildS: 20, rebuildS: 30, sight: 20 };
+export const PAD = { r: 10, half: 2.5, cost: 400, change: 200, buildS: 12, rebuildS: 30, sight: 20 };
 /** Most a side may spend in one battle (pads for now). The galaxy map will set it; the testbed's are a first guess. */
 export const BUDGET = { attacker: 1500, defender: 3000, even: 2000 };
 
@@ -137,7 +137,7 @@ export const DROP_SHIP: UnitType = {
 };
 
 /** When extra units reach orbit: the same schedule for both sides (a stand-in for the galaxy map sending them). */
-export interface Arrival { at: number; ships: number; units: Record<string, number> } // at: s; units: squads per type
+export interface Arrival { at: number; ships: number; units: Record<string, number>; side?: Side } // at: s; units: squads per type; side: only that side's (none: both)
 export const DEFAULT_ARRIVALS: Arrival[] = [{ at: 150, ships: 2, units: { scorpion: 1, marine: 1, rocket: 1 } }];
 
 export function popCap(zones: Zone[], side: Side): number {

@@ -29,6 +29,23 @@
       #report pre { margin: 0; overflow: auto; font: 12px/1.35 ui-monospace, Consolas, monospace; white-space: pre; }
       #report .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
       #report input { flex: 1; min-width: 160px; background: #2a313b; color: var(--text); border: 1px solid #3a434f; border-radius: 4px; padding: 3px 6px; font: inherit; }
+      #report { z-index: 20; }
+      #setup { position: fixed; inset: 0; z-index: 10; background: radial-gradient(#1a2129, #0b0e12); display: none; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; }
+      #setup .frame { display: grid; grid-template-columns: 250px 1fr 330px; gap: 12px; width: min(1400px, 100%); height: min(820px, calc(100vh - 90px)); }
+      #setup .col { background: #161b22; border: 2px solid #8a7440; border-radius: 6px; padding: 12px; display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+      #setup .mid { align-items: center; justify-content: center; padding: 8px; background: #0f1318; }
+      #setup .mapbox { flex: 1; width: 100%; display: flex; align-items: center; justify-content: center; min-height: 0; }
+      #setup h2 { margin: 0; font-size: 15px; color: #e5c77a; letter-spacing: 0.04em; text-transform: uppercase; }
+      #setup h3 { margin: 6px 0 2px; font-size: 12px; color: #c9b27a; }
+      #setup ul { margin: 0; padding-left: 16px; }
+      #setup input, #setup select { width: 100%; }
+      #setup .row input, #setup .row select { width: auto; flex: 1; }
+      #setup table.forces { border-collapse: collapse; width: 100%; margin: 4px 0; }
+      #setup table.forces th { text-align: left; font-weight: 600; color: #c9b27a; font-size: 12px; }
+      #setup table.forces td { padding: 1px 2px; }
+      #setup input[type=number] { width: 48px; background: #2a313b; color: var(--text); border: 1px solid #3a434f; border-radius: 3px; font: inherit; padding: 1px 3px; }
+      #setup input[type=number]:disabled { opacity: 0.35; }
+      #begin { font-size: 15px; padding: 8px 28px; background: #6b5a2c; border-color: #e5c77a; color: #fff; }
       #mode { position: fixed; left: 10px; bottom: 10px; background: var(--panel); padding: 6px 10px; border-radius: 6px; display: none; }
     </style>
   </head>
@@ -39,19 +56,14 @@
       <div class="row" id="speeds"></div>
       <div class="row">
         <button id="pause">Pause</button>
-        <select id="map" aria-label="Map"></select>
-        <button id="restart">Replay seed</button>
-        <button id="next">Next seed</button>
+        <button id="restart" title="End this battle and go back to the setup screen (same map and seed)">Back to setup</button>
       </div>
       <label class="row">Sound <input id="volume" type="range" min="0" max="1" step="0.05" /></label>
-      <div class="row"><button id="sandbox">Sandbox: off</button></div>
       <div class="row">Play as:
         <button data-join="-1" class="on">Spectate</button>
         <button data-join="0">Side 0</button>
         <button data-join="1">Side 1</button>
       </div>
-      <div class="row">Bots: 0 <select data-diff="0"><option>easy</option><option selected>normal</option><option>hard</option></select>
-        1 <select data-diff="1"><option>easy</option><option selected>normal</option><option>hard</option></select></div>
       <div class="row" id="fogrow">Fog (F):
         <button data-fog="-1" class="on">All</button>
         <button data-fog="0">Side 0</button>
@@ -61,6 +73,34 @@
       <div class="side s1" id="side1"></div>
       <div class="muted" id="help">Drag: pan · right-drag: rotate · wheel: zoom · Space: pause · ring under a unit = team (dimmer = hurt)</div>
     </aside>
+    <div id="setup">
+      <div class="frame">
+        <div class="col">
+          <h2>Battle setup</h2>
+          <label>Map <select id="map" aria-label="Map"></select></label>
+          <label>Map id <input id="mapid" aria-label="Map id" title="Enter to load: a map name, or planet / stronghold / skirmish:seed[:defence 0-2]" /></label>
+          <div class="muted">Type an id and press Enter: <code>planet:1234</code>, <code>stronghold:77:2</code> (defence 0-2), <code>skirmish:5</code>.</div>
+          <div class="row"><button id="next" title="Same map, next battle seed">Next seed</button><button id="sandbox">Sandbox: off</button></div>
+          <h3>Play as</h3>
+          <div class="row">
+            <button data-join="-1" class="on">Spectate</button>
+            <button data-join="0">Side 0</button>
+            <button data-join="1">Side 1</button>
+          </div>
+          <h3>Bots</h3>
+          <div class="row">Side 0 <select data-diff="0"><option>easy</option><option selected>normal</option><option>hard</option></select></div>
+          <div class="row">Side 1 <select data-diff="1"><option>easy</option><option selected>normal</option><option>hard</option></select></div>
+          <div class="muted" id="setupnote"></div>
+        </div>
+        <div class="col mid">
+          <h2 id="maptitle"></h2>
+          <div class="mapbox"><canvas id="overview"></canvas></div>
+          <div class="muted">⚑ zone (thick ring: home) · ◇ pad: G gun, C cannon, F flak, E emplacement, S sensor, R repair · squares: buildings · dots: forces you know of</div>
+        </div>
+        <div class="col"><h2>Forces</h2><div id="forces"></div></div>
+      </div>
+      <button id="begin">Start battle</button>
+    </div>
     <div id="box"></div>
     <div id="buy"></div>
     <div id="spawn"></div>

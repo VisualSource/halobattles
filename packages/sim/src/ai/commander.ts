@@ -611,7 +611,8 @@ export class Commander {
     if (goal !== 'retreat') {
       const inRange = (s: SquadView) => {
         const t = UNIT_BY_ID.get(s.typeId)!;
-        return v.enemies.some((e) => { const d = dist(e.x, e.y, s.cx, s.cy); return d <= t.range && d >= t.minRange && canHit(t, UNIT_BY_ID.get(e.typeId)!); });
+        // in sight only: a mop-up enemy is in the view to hunt, but artillery locked down on one it can't see never fires
+        return v.enemies.some((e) => { const d = dist(e.x, e.y, s.cx, s.cy); return d <= t.range && d >= t.minRange && canHit(t, UNIT_BY_ID.get(e.typeId)!) && v.fog[cellIndex(v.map, e.x, e.y)] === 1; });
       };
       // (deploying "in anticipation" of a remembered enemy didn't fire any more shots, and left deployed artillery out of
       // range forever in end-games: only real targets in range count)

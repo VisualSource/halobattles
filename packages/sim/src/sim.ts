@@ -29,6 +29,7 @@ export interface World {
   minGap: number;
   minZoneGap: [number, number]; // per side: closest walking distance yet to a zone it doesn't own
   damageDealt: [number, number];
+  zoneTicks: [number, number]; // zone-ticks held per side: the skirmish tie-break
   dealtBy: [Record<string, number>, Record<string, number>]; // [side][attacker type] damage aimed, overkill included (battle report)
   takenBy: [Record<string, number>, Record<string, number>]; // [side][unit type] damage taken (battle report)
   roster: [Record<string, number>, Record<string, number>]; // starting units per type: public pre-battle info
@@ -67,7 +68,7 @@ function startAt(m: MapDef, seed: number): MapDef {
   return { ...m, spawns: [{ x: s.x, y: s.y }, m.spawns[1]], zones: m.zones.map((z) => (z === s ? { ...z, home: 0 as Side } : z)) };
 }
 
-export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[], ArmySpec[]]; jitter?: number; arrivals?: Arrival[]; budget?: [number, number] }): World {
+export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[], ArmySpec[]]; reserves?: [ArmySpec[], ArmySpec[]]; jitter?: number; arrivals?: Arrival[]; budget?: [number, number] }): World {
   const m = startAt(o.map, o.seed);
   const w: World = {
     tick: 0, seed: o.seed, rand: rng(o.seed), luck: [rng(o.seed ^ 0x5bd1e995), rng(o.seed ^ 0x5bd1e995)], map: m, units: [], squads: [], projectiles: [],
@@ -75,7 +76,7 @@ export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[],
     fog: [new Uint8Array(m.cols * m.rows), new Uint8Array(m.cols * m.rows)],
     sky: [new Uint8Array(m.cols * m.rows), new Uint8Array(m.cols * m.rows)],
     hash: new SpatialHash(m.width, m.height), flow: new FlowCache(m),
-    winner: null, stalled: false, lastProgress: 0, minGap: Infinity, minZoneGap: [Infinity, Infinity], damageDealt: [0, 0], dealtBy: [{}, {}], takenBy: [{}, {}], log: [],
+    winner: null, stalled: false, lastProgress: 0, minGap: Infinity, minZoneGap: [Infinity, Infinity], damageDealt: [0, 0], zoneTicks: [0, 0], dealtBy: [{}, {}], takenBy: [{}, {}], log: [],
     roster: [{}, {}], kills: [{}, {}],
     zones: fresh(m.zones), maps: [m, o.map], known: [fresh(o.map.zones), fresh(o.map.zones)],
     reserve: [{}, {}], orbit: [{ ships: 0, units: {} }, { ships: 0, units: {} }], arrivals: o.arrivals ?? [],
@@ -105,6 +106,12 @@ export function createWorld(o: { map: MapDef; seed: number; armies: [ArmySpec[],
         addSquad(w, side, type, p);
         i++;
       }
+    }
+    for (const spec of o.reserves?.[side] ?? []) { // waiting in reserve from the start (public, like the army)
+      const type = UNIT_BY_ID.get(spec.type);
+      if (!type) throw new Error(`unknown unit type ${spec.type}`);
+      w.reserve[side][type.id] = (w.reserve[side][type.id] ?? 0) + spec.squads;
+      w.roster[side][type.id] = (w.roster[side][type.id] ?? 0) + type.squadSize * spec.squads;
     }
   }
   for (const b of m.buildings) { // after the armies, so their ids stay as they were on maps without buildings
@@ -147,6 +154,15 @@ function addSquad(w: World, side: Side, type: UnitType, p: Vec, starting = true,
   }
   w.squads.push(s);
   if (starting) w.roster[side][type.id] = (w.roster[side][type.id] ?? 0) + type.squadSize; // reinforcements aren't public
+}
+
+/** Mop-up: a side down to under LAST_STAND of all its squads, with nothing left to bring down, is exposed: the enemy knows
+ * where it is (bots: in their view; players: map pings) but still has to see it to shoot. Two leftover artillery squads walked
+ * past each other in the fog and the match never ended (~1 % of open-map matches). It used to light up the enemy's fog, so
+ * a player saw (and shot) units through it. */
+export function exposed(w: World, sd: Side): boolean {
+  const all = w.squads.filter((s) => s.side === sd && s.type.role !== 'building'), left = all.filter((s) => s.alive).length;
+  return !w.sandbox && left < all.length * LAST_STAND && !canDeploy(w, sd);
 }
 
 /** Can a side see this unit? For a spot on the ground, use visible. */
@@ -348,7 +364,8 @@ function drop(w: World, c: Command): void {
 /** Orbit arrivals, drop ships in flight, and landings that finish this tick. */
 function updateDeployment(w: World): void {
   for (const a of w.arrivals) if (Math.round(a.at * TICK_HZ) === w.tick) {
-    for (const o of w.orbit) {
+    for (const [sd, o] of w.orbit.entries()) {
+      if (a.side !== undefined && a.side !== sd) continue;
       o.ships += a.ships;
       for (const [id, n] of Object.entries(a.units)) o.units[id] = (o.units[id] ?? 0) + n;
     }
@@ -451,6 +468,7 @@ export function step(w: World, cmds: Command[] = []): void {
   let total = 0;
   for (const [sq, id, hit] of w.hits) { // experience: each attacker's share of the health really lost
     const e = w.units[id];
+    if (w.squads[sq].type.role === 'building') continue; // turrets and buildings never become veterans
     w.squads[sq].xp += (hit * Math.min(1, e.hp / dmg[id]) * e.type.cost) / e.type.hp;
   }
   for (const s of w.squads) while (s.alive && s.level < 3 && s.xp >= VET.at[s.level + 1] * s.type.cost * s.type.squadSize) s.level++;
@@ -479,6 +497,7 @@ export function step(w: World, cmds: Command[] = []): void {
     return false;
   });
   const captured = updateZones(w);
+  for (const z of w.zones) if (z.owner >= 0) w.zoneTicks[z.owner as Side]++;
   updateFog(w);
   watchdog(w, total + (captured ? 1 : 0)); // a zone changing hands is progress too
 
@@ -494,10 +513,15 @@ export function step(w: World, cmds: Command[] = []): void {
     && !w.units.some((u) => u.alive && u.side === sd && u.type.garrison && w.garrisonLeft.get(u.id) !== 0));
   if (!w.sandbox && (out[0] || out[1])) w.winner = out[0] && out[1] ? -1 : out[0] ? 1 : 0;
   else if (!w.sandbox && (w.hq[0] >= 0 || w.hq[1] >= 0) && (w.tick + 1 >= TIME_LIMIT * TICK_HZ || (spent[0] && spent[1]))) {
-    // time's up (EaW): more zones wins; a tie goes to the side with a headquarters, a draw if both have one
+    // time's up (EaW): more zones wins; a tie goes to the side with a headquarters. Both have one (skirmish): longer
+    // zone-holding wins, then more damage dealt, a draw only if both are even
     const held = ([0, 1] as Side[]).map((sd) => w.zones.filter((z) => z.owner === sd).length);
-    w.winner = held[0] !== held[1] ? (held[0] > held[1] ? 0 : 1) : w.hq[0] >= 0 && w.hq[1] >= 0 ? -1 : w.hq[0] >= 0 ? 0 : 1;
-    w.log.push(`t=${(w.tick / TICK_HZ).toFixed(1)}s ${spent[0] && spent[1] ? 'both sides spent' : 'time limit'}: zones ${held[0]}-${held[1]}, ${w.winner < 0 ? 'draw' : `side ${w.winner} wins`}`);
+    const by = (a: [number, number]) => (a[0] !== a[1] ? (a[0] > a[1] ? 0 : 1) : -1);
+    const both = w.hq[0] >= 0 && w.hq[1] >= 0;
+    const tie = held[0] === held[1] && both ? (by(w.zoneTicks) >= 0 ? 'zone time' : 'damage') : '';
+    w.winner = held[0] !== held[1] ? (held[0] > held[1] ? 0 : 1) : !both ? (w.hq[0] >= 0 ? 0 : 1)
+      : by(w.zoneTicks) >= 0 ? by(w.zoneTicks) as Side : by([Math.round(w.damageDealt[0]), Math.round(w.damageDealt[1])]);
+    w.log.push(`t=${(w.tick / TICK_HZ).toFixed(1)}s ${spent[0] && spent[1] ? 'both sides spent' : 'time limit'}: zones ${held[0]}-${held[1]}${tie && w.winner >= 0 ? ` (tie-break: ${tie})` : ''}, ${w.winner < 0 ? 'draw' : `side ${w.winner} wins`}`);
   }
   w.tick++;
 }
@@ -522,7 +546,7 @@ function powered(w: World, u: Unit): boolean {
 /** Build a turret on a pad the side holds, or switch the one there to another kind: paid from the battle's budget, up in PAD.buildS. */
 function build(w: World, c: Command): void {
   const p = Number.isInteger(c.target) ? w.pads[c.target!] : undefined, type = c.typeId;
-  if (!p || p.kind || p.owner !== c.side || p.build || p.wait > 0 || typeof type !== 'string' || !TURRETS.includes(type)) return;
+  if (!p || p.kind || p.capturable || p.owner !== c.side || p.build || p.wait > 0 || typeof type !== 'string' || !TURRETS.includes(type)) return;
   const gun = p.gun >= 0 && w.units[p.gun].alive ? w.units[p.gun] : null;
   if (gun && (gun.side !== c.side || gun.type.id === type)) return;
   const cost = gun ? PAD.change : PAD.cost;
@@ -994,13 +1018,6 @@ function updateFog(w: World): void {
     }
   };
   for (const u of w.units) if (u.alive) reveal(u.side, u.x, u.y, u.type.sight, u.type.cls === 'air');
-  // mop-up: a side down to under LAST_STAND of all its squads, with nothing left to bring down, shows on the enemy's map.
-  // Two leftover artillery squads walked past each other in the fog and the match never ended (~1 % of open-map matches)
-  for (const sd of [0, 1] as Side[]) {
-    const all = w.squads.filter((s) => s.side === sd && s.type.role !== 'building'), left = all.filter((s) => s.alive);
-    if (w.sandbox || left.length >= all.length * LAST_STAND || canDeploy(w, sd)) continue;
-    for (const s of left) for (const u of s.units) if (u.alive) (u.type.cls === 'air' ? w.sky : w.fog)[1 - sd][cellIndex(m, u.x, u.y)] = 1;
-  }
   for (const z of w.zones) if (z.owner !== -1) reveal(z.owner, z.x, z.y, ZONE_SIGHT); // a held zone is an outpost: it keeps watch
   for (const p of w.pads) if (p.owner !== -1) p.kind === 'sensor' ? reveal(p.owner, p.x, p.y, SITES.sensor.r, true) : reveal(p.owner, p.x, p.y, PAD.sight);
   for (const sd of [0, 1] as Side[]) for (const [all, known] of [[w.zones, w.known[sd]], [w.pads, w.knownPads[sd]]] as [(Zone | Pad)[], (Zone | Pad)[]][]) all.forEach((z, i) => {
